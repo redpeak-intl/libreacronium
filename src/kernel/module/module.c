@@ -228,6 +228,45 @@ void module_list(void) {
     }
 }
 
+void module_info(const char *name) {
+    if (!name || !name[0]) {
+        console_println("modinfo: no module name given");
+        return;
+    }
+
+    struct kernel_module *m = module_find(name);
+    if (m) {
+        console_print("name:     ");
+        console_println(m->name);
+        console_println("state:    loaded");
+        console_print("size:     ");
+        print_dec((int)m->image_size);
+        console_println(" bytes");
+        console_print("refcount: ");
+        print_dec((int)m->refcount);
+        console_println("");
+        console_print("depends:  ");
+        console_println(m->depends ? m->depends : "-");
+        return;
+    }
+
+    const struct embedded_module *e = embedded_find(name);
+    if (e) {
+        console_print("name:     ");
+        console_println(e->name);
+        console_println("state:    available (not loaded)");
+        console_print("size:     ");
+        print_dec((int)(e->end - e->data));
+        console_println(" bytes");
+        console_print("depends:  ");
+        console_println(e->depends ? e->depends : "-");
+        return;
+    }
+
+    console_print("modinfo: module not found: ");
+    console_println(name);
+}
+
 void module_subsystem_init(void) {
     console_println("");
     console_println("Module subsystem ready (insmod/rmmod/lsmod/modprobe).");

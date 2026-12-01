@@ -17,6 +17,7 @@
  #include "fs/fat32.h"
  #include "sched/sched.h"
  #include "net/net.h"
+ #include "serial.h"
  #include <stdarg.h>
  #include <stdbool.h>
  
@@ -31,6 +32,17 @@
   */
  void kmain(uint32_t magic, uint32_t mbi_addr) 
  {
+     /* Последовательный порт — самый ранний канал вывода (QEMU: -serial file). */
+     serial_init();
+
+     /* Экран очищается один раз в самом начале. Раньше clear_screen() стоял
+        после части инициализаций и стирал их сообщения — теперь весь журнал
+        загрузки остаётся на экране. */
+     clear_screen();
+
+     /* Кириллица в знакогенераторе VGA (CP866, байты 0x80..0xFF). */
+     vga_load_cyrillic_font();
+
      idt_init();         // Настройка таблицы прерываний
      keyboard_init();    // Инициализация драйвера клавиатуры
      pit_init();         // Инициализация системного таймера
@@ -43,8 +55,6 @@
      uint32_t heap_size = 4 * 1024 * 1024; /* 4MB для кучи (сеть lwip + стеки задач) */
      heap_init(heap_start, heap_size);
 
-     clear_screen();
-     
      /* Вывод информации о ядре */
      const char *kernel_name = "\nLibreAcronium\n";
      const char *kernel_msg = "(c) 2026 REDPEAK Software\n";

@@ -8,8 +8,11 @@
  */
 
 #include "video.h"
+#include "cyr_font.h"
 #include "../idt/idt.h"
 #include "../memory/memory.h"
+#include "../klog.h"
+#include "../serial.h"
 #include <stdint.h>
 
 /**
@@ -158,6 +161,9 @@ void clear_screen(void)
  * @note При достижении конца экрана выполняется сброс позиции в начало
  */
 void print_string(const char* str) {
+    klog_feed(str);
+    serial_write(str);
+
     while (*str) {
         if (*str == '\n') {
             cursor_pos = ((cursor_pos / 160) + 1) * 160;
@@ -204,7 +210,9 @@ void print_string(const char* str) {
 void print_string_color(const char* str, unsigned char fg_color, unsigned char bg_color) 
 {
     unsigned char attribute = (bg_color << 4) | (fg_color & 0x0F);
-    
+
+    klog_feed(str);
+
     while (*str) {
         if (*str == '\n') {
             cursor_pos = ((cursor_pos / 160) + 1) * 160;
@@ -319,4 +327,65 @@ void print_hex(uint32_t n) {
     
     buffer[i] = '\0';
     print_string_color(buffer, current_fg_color, current_bg_color);
+}
+
+/**
+ * @brief Загрузить кириллические глифы (CP866) в знакогенератор VGA.
+ *
+ * Работает через переотображение плоскости 2 знакогенератора в окно
+ * 0xA0000 (регистры Sequencer/Graphics Controller). В VGA-тексте каждому
+ * символу отведено 32 байта (8 пикселей x 32 строки, из которых видно 16).
+ * Поэтому глиф символа c лежит по смещению c*32.
+ *
+ * Нижняя половина (0x00..0x7F) не изменяется — латиница остаётся как есть.
+ * Пустые (нулевые) глифы пропускаются: их исходное изображение сохраняется.
+ */
+void vga_load_cyrillic_font(void) {
+    unsigned char seq2, seq4, gc4, gc5, gc6;
+
+    /* Сохранить затрагиваемые регистры. */
+    write_port(0x3C4, 0x02); seq2 = read_port(0x3C5);
+    write_port(0x3C4, 0x04); seq4 = read_port(0x3C5);
+    write_port(0x3CE, 0x04); gc4  = read_port(0x3CF);
+    write_port(0x3CE, 0x05); gc5  = read_port(0x3CF);
+    write_port(0x3CE, 0x06); gc6  = read_port(0x3CF);
+
+    /* Отобразить плоскость 2 в окно 0xA0000 и разрешить запись только в неё. */
+    write_port(0x3C4, 0x00); write_port(0x3C5, 0x01); /* сброс синхронизации         */
+    write_port(0x3C4, 0x02); write_port(0x3C5, 0x04); /* маска записи: плоскость 2   */
+    write_port(0x3C4, 0x04); write_port(0x3C5, 0x06); /* последовательный доступ     */
+    write_port(0x3C4, 0x00); write_port(0x3C5, 0x03); /* выйти из сброса             */
+    write_port(0x3CE, 0x04); write_port(0x3CF, 0x02); /* читать плоскость 2          */
+    write_port(0x3CE, 0x05); write_port(0x3CF, 0x00); /* режим: сдвиг 0              */
+    write_port(0x3CE, 0x06); write_port(0x3CF, 0x04); /* окно A0000 на 64K           */
+
+    volatile unsigned char *font = (volatile unsigned char *)0xA0000;
+    for (int i = 0; i < 128; i++) {
+        const uint8_t *g = vga_cyr_font[i];
+
+        int nonzero = 0;
+        for (int k = 0; k < 16; k++) {
+            if (g[k]) { nonzero = 1; break; }
+        }
+        if (!nonzero) {
+            continue; /* нет глифа — не трогаем исходный символ */
+        }
+
+        unsigned int base = (unsigned int)(128 + i) * 32;
+        for (int r = 0; r < 16; r++) {
+            font[base + r] = g[r];
+        }
+        for (int r = 16; r < 32; r++) {
+            font[base + r] = 0; /* невидимые строки 16..31 — погасить */
+        }
+    }
+
+    /* Восстановить регистры. */
+    write_port(0x3C4, 0x00); write_port(0x3C5, 0x01);
+    write_port(0x3C4, 0x02); write_port(0x3C5, seq2);
+    write_port(0x3C4, 0x04); write_port(0x3C5, seq4);
+    write_port(0x3C4, 0x00); write_port(0x3C5, 0x03);
+    write_port(0x3CE, 0x04); write_port(0x3CF, gc4);
+    write_port(0x3CE, 0x05); write_port(0x3CF, gc5);
+    write_port(0x3CE, 0x06); write_port(0x3CF, gc6);
 }

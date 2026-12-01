@@ -129,5 +129,13 @@ void disable_cursor(void);
  */
 void update_cursor(int pos);
 
+/**
+ * @brief Загрузить кириллические глифы в знакогенератор VGA.
+ *
+ * Заменяет глифы для байтовых значений 0x80..0xFF на кириллицу в
+ * кодировке CP866. Нижняя половина (ASCII/Latin) не трогается.
+ * Вызывается один раз при инициализации.
+ */
+void vga_load_cyrillic_font(void);
 
 #endif /* KERNEL_VIDEO_H */

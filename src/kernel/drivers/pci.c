@@ -10,6 +10,7 @@
 #include "pci.h"
 #include "../idt/idt.h"
 #include "../video/video.h"
+#include "../console.h"
 
 #define PCI_CONFIG_ADDRESS 0xCF8
 #define PCI_CONFIG_DATA    0xCFC
@@ -161,4 +162,167 @@ uint32_t pci_bar_mmio_base(const pci_device_t *dev, int bar_index) {
         return bar & 0xFFFFFFF0u;
     }
     return bar & 0xFFFFFFF0u;
+}
+
+/* ------------------------------------------------------------------ */
+/* Перечисление устройств (команда lspci)                             */
+/* ------------------------------------------------------------------ */
+
+static void pci_print_hex8(uint8_t v) {
+    static const char d[] = "0123456789abcdef";
+    char s[3];
+    s[0] = d[(v >> 4) & 0xF];
+    s[1] = d[v & 0xF];
+    s[2] = '\0';
+    console_print(s);
+}
+
+static void pci_print_hex16(uint16_t v) {
+    pci_print_hex8((uint8_t)(v >> 8));
+    pci_print_hex8((uint8_t)(v & 0xFF));
+}
+
+/* Читаемое имя класса PCI по полям class/subclass. */
+static const char *pci_class_name(uint8_t cls, uint8_t sub) {
+    switch (cls) {
+    case 0x00: return "Unclassified device";
+    case 0x01:
+        switch (sub) {
+        case 0x00: return "SCSI storage controller";
+        case 0x01: return "IDE interface";
+        case 0x06: return "SATA controller";
+        default:   return "Mass storage controller";
+        }
+    case 0x02:
+        switch (sub) {
+        case 0x00: return "Ethernet controller";
+        default:   return "Network controller";
+        }
+    case 0x03:
+        switch (sub) {
+        case 0x00: return "VGA compatible controller";
+        default:   return "Display controller";
+        }
+    case 0x04: return "Multimedia device";
+    case 0x06:
+        switch (sub) {
+        case 0x00: return "Host bridge";
+        case 0x01: return "ISA bridge";
+        case 0x04: return "PCI bridge";
+        default:   return "Bridge";
+        }
+    case 0x0C: return "Serial bus controller";
+    case 0x0E: return "Intelligent controller";
+    case 0xFF: return "Unassigned class";
+    default:   return "Unknown class";
+    }
+}
+
+/* Имя производителя по Vendor ID (для часто встречающихся). */
+static const char *pci_vendor_name(uint16_t vid) {
+    switch (vid) {
+    case 0x8086: return "Intel";
+    case 0x10EC: return "Realtek";
+    case 0x1AF4: return "Red Hat (virtio)";
+    case 0x1B36: return "Red Hat (QEMU)";
+    case 0x1234: return "QEMU (Bochs)";
+    case 0x15AD: return "VMware";
+    case 0x80EE: return "VirtualBox";
+    case 0x1022: return "AMD";
+    case 0x10DE: return "NVIDIA";
+    default:     return 0;
+    }
+}
+
+void pci_dump_devices(void) {
+    static const char hd[] = "0123456789abcdef";
+    int found = 0;
+
+    console_println("lspci: PCI devices");
+
+    for (int bus = 0; bus < 256; bus++) {
+        for (int slot = 0; slot < 32; slot++) {
+            uint32_t id = pci_config_read32((uint8_t)bus, (uint8_t)slot, 0, 0x00);
+            if ((id & 0xFFFF) == 0xFFFF) {
+                continue; /* Устройства нет */
+            }
+
+            /* Многофункциональные: помимо функции 0 есть функции 1..7. */
+            int nfunc = 1;
+            if (pci_config_read8((uint8_t)bus, (uint8_t)slot, 0, 0x0E) & 0x80) {
+                nfunc = 8;
+            }
+
+            for (int func = 0; func < nfunc; func++) {
+                if (func > 0) {
+                    uint32_t fid = pci_config_read32((uint8_t)bus, (uint8_t)slot,
+                                                     (uint8_t)func, 0x00);
+                    if ((fid & 0xFFFF) == 0xFFFF) {
+                        continue;
+                    }
+                }
+
+                pci_device_t dev;
+                pci_fill_device((uint8_t)bus, (uint8_t)slot, (uint8_t)func, &dev);
+
+                /* Адрес устройства вида "00:04.0". */
+                char loc[8];
+                loc[0] = hd[(dev.bus  >> 4) & 0xF];
+                loc[1] = hd[ dev.bus        & 0xF];
+                loc[2] = ':';
+                loc[3] = hd[(dev.slot >> 4) & 0xF];
+                loc[4] = hd[ dev.slot       & 0xF];
+                loc[5] = '.';
+                loc[6] = hd[ dev.func       & 0xF];
+                loc[7] = '\0';
+                console_print(loc);
+
+                console_print("  ");
+                console_print(pci_class_name(dev.class_code, dev.subclass));
+                console_print(": ");
+
+                const char *vn = pci_vendor_name(dev.vendor_id);
+                if (vn) {
+                    console_print(vn);
+                    console_print(" ");
+                }
+                console_print("[");
+                pci_print_hex16(dev.vendor_id);
+                console_print(":");
+                pci_print_hex16(dev.device_id);
+                console_print("] rev ");
+                pci_print_hex8(dev.revision);
+
+                /* Базовые регистры адреса (только ненулевые). */
+                for (int b = 0; b < 6; b++) {
+                    uint32_t bar = dev.bar[b];
+                    if (bar == 0) {
+                        continue;
+                    }
+                    console_print("  BAR");
+                    char bn[2] = { (char)('0' + b), '\0' };
+                    console_print(bn);
+                    if (bar & 0x1) {
+                        console_print("=IO ");
+                        print_hex(bar & ~0x3u);
+                    } else {
+                        console_print("=MEM ");
+                        print_hex(bar & 0xFFFFFFF0u);
+                    }
+                }
+
+                if (dev.irq_line != 0 && dev.irq_line != 0xFF) {
+                    console_print("  IRQ ");
+                    print_dec((int)dev.irq_line);
+                }
+
+                console_println("");
+                found++;
+            }
+        }
+    }
+
+    if (!found) {
+        console_println("lspci: устройства не найдены");
+    }
 }

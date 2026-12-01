@@ -15,7 +15,7 @@ OBJDIR := $(BUILDDIR)/$(ARCH)
 
 # Загружаемые модули (.ko) — собираются отдельно и встраиваются в образ ядра.
 # Исходники лежат в modules/, имя модуля = имя файла без расширения.
-MODULES := hello world
+MODULES := hello world 8139too
 
 # Архитектурно-зависимые параметры сборки
 ifeq ($(ARCH),x86_64)
@@ -26,7 +26,8 @@ ifeq ($(ARCH),x86_64)
   MODULE_CFLAGS := -m64 -c -ffreestanding -nostdlib -Wall -Wextra -O2 \
                  -mno-red-zone -mno-sse -mno-mmx -mno-avx -mno-80387 \
                  -fno-pic -fno-pie -fno-common -fno-stack-protector \
-                 -fno-asynchronous-unwind-tables -Isrc/kernel/module
+                 -fno-asynchronous-unwind-tables -Isrc/kernel/module \
+                 -Isrc/kernel/linuxkpi/include
   LDFORMAT    := elf_x86_64
   LINKER      := linker64.ld
   BLOB_FORMAT := elf64-x86-64
@@ -42,7 +43,8 @@ else
   CFLAGS      := -m32 -c -ffreestanding -nostdlib -Wall -Wextra -g
   MODULE_CFLAGS := -m32 -c -ffreestanding -nostdlib -Wall -Wextra -O2 \
                  -fno-pic -fno-pie -fno-common -fno-stack-protector \
-                 -fno-asynchronous-unwind-tables -Isrc/kernel/module
+                 -fno-asynchronous-unwind-tables -Isrc/kernel/module \
+                 -Isrc/kernel/linuxkpi/include
   LDFORMAT    := elf_i386
   LINKER      := linker.ld
   BLOB_FORMAT := elf32-i386
@@ -64,13 +66,16 @@ GDB     := gdb
 
 # Общие пути включения для исходников ядра (относительно корня проекта).
 KINCLUDES := -Isrc/kernel -Isrc/kernel/net \
-             -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port
+             -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port \
+             -Isrc/kernel/linuxkpi/include
 CFLAGS += $(KINCLUDES)
 
 LDFLAGS := -m $(LDFORMAT) -T $(LINKER)
 
-# Устройства QEMU: e1000 в пользовательской сети (DHCP-сервер slirp).
-QEMU_NET := -netdev user,id=net0 -device e1000,netdev=net0
+# Устройства QEMU: e1000 в пользовательской сети (DHCP-сервер slirp) и
+# rtl8139 — для проверки драйвера, портированного через слой LinuxKPI.
+QEMU_NET := -netdev user,id=net0 -device e1000,netdev=net0 \
+            -netdev user,id=net1 -device rtl8139,netdev=net1
 
 # Полные флаги для QEMU (включая режим вывода и ядро)
 QEMUFLAGS_RUN := -display curses -kernel $(KERNEL) $(QEMU_NET)
@@ -92,7 +97,8 @@ C_SOURCES = $(wildcard src/kernel/*.c) \
             $(wildcard src/kernel/net/lwip/core/ipv4/*.c) \
             $(wildcard src/kernel/net/lwip/api/*.c) \
             src/kernel/net/lwip/netif/ethernet.c \
-            $(wildcard src/kernel/net/lwip/port/*.c)
+            $(wildcard src/kernel/net/lwip/port/*.c) \
+            $(wildcard src/kernel/linuxkpi/*.c)
 
 MODULE_KO := $(patsubst %, $(OBJDIR)/modules/%.ko, $(MODULES))
 MODULE_BLOBS := $(patsubst %, $(OBJDIR)/modules/%_blob.o, $(MODULES))

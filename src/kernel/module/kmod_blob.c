@@ -18,10 +18,13 @@ extern const uint8_t kmod_hello_start[];
 extern const uint8_t kmod_hello_end[];
 extern const uint8_t kmod_world_start[];
 extern const uint8_t kmod_world_end[];
+extern const uint8_t kmod_8139too_start[];
+extern const uint8_t kmod_8139too_end[];
 
 static const struct embedded_module g_embedded_modules[] = {
-    { "hello", NULL,    kmod_hello_start, kmod_hello_end },
-    { "world", "hello", kmod_world_start, kmod_world_end },
+    { "hello",   NULL,    kmod_hello_start,   kmod_hello_end },
+    { "world",   "hello", kmod_world_start,   kmod_world_end },
+    { "8139too", NULL,    kmod_8139too_start, kmod_8139too_end },
 };
 
 const struct embedded_module *embedded_modules_begin(void) {
