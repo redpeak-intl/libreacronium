@@ -42,7 +42,7 @@ static const unsigned char cyr_lower[26] = {
     /*e*/ 0xE3 /*у*/, /*f*/ 0xA0 /*а*/, /*g*/ 0xAF /*п*/, /*h*/ 0xE0 /*р*/,
     /*i*/ 0xE8 /*ш*/, /*j*/ 0xAE /*о*/, /*k*/ 0xAB /*л*/, /*l*/ 0xA4 /*д*/,
     /*m*/ 0xEC /*ь*/, /*n*/ 0xE2 /*т*/, /*o*/ 0xE9 /*щ*/, /*p*/ 0xA7 /*з*/,
-    /*q*/ 0xA9 /*й*/, /*r*/ 0xEA /*к*/, /*s*/ 0xEB /*ы*/, /*t*/ 0xA5 /*е*/,
+    /*q*/ 0xA9 /*й*/, /*r*/ 0xAA /*к*/, /*s*/ 0xEB /*ы*/, /*t*/ 0xA5 /*е*/,
     /*u*/ 0xA3 /*г*/, /*v*/ 0xAC /*м*/, /*w*/ 0xE6 /*ц*/, /*x*/ 0xE7 /*ч*/,
     /*y*/ 0xAD /*н*/, /*z*/ 0xEF /*я*/
 };
@@ -206,8 +206,23 @@ void keyboard_handler_main(void) {
                     } else {
                         c = upper ? (char)(base - 32) : base;
                     }
-                } else if (ru_layout && base == '`') {
-                    c = shift_pressed ? (char)0xF0 /* Ё */ : (char)0xF1 /* ё */;
+                } else if (ru_layout) {
+                    /* Русские символы на клавишах пунктуации (CP866). */
+                    int handled = 1;
+                    switch (base) {
+                    case '[':  c = shift_pressed ? (char)0x95 /* Х */ : (char)0xE5 /* х */; break;
+                    case ']':  c = shift_pressed ? (char)0x9A /* Ъ */ : (char)0xEA /* ъ */; break;
+                    case ';':  c = shift_pressed ? (char)0x86 /* Ж */ : (char)0xA6 /* ж */; break;
+                    case '\'': c = shift_pressed ? (char)0x9D /* Э */ : (char)0xED /* э */; break;
+                    case '`':  c = shift_pressed ? (char)0xF0 /* Ё */ : (char)0xF1 /* ё */; break;
+                    case ',':  c = shift_pressed ? (char)0x81 /* Б */ : (char)0xA1 /* б */; break;
+                    case '.':  c = shift_pressed ? (char)0x9E /* Ю */ : (char)0xEE /* ю */; break;
+                    default:   handled = 0; break;
+                    }
+                    if (!handled) {
+                        /* Для остальных клавиш Caps Lock не действует */
+                        c = shift_pressed ? keyboard_map_shift[keycode] : base;
+                    }
                 } else {
                     /* Для остальных клавиш Caps Lock не действует */
                     c = shift_pressed ? keyboard_map_shift[keycode] : base;
