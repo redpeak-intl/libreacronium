@@ -150,6 +150,42 @@ void clear_screen(void)
 }
 
 /**
+ * @brief Перевести один символ UTF-8 в байт знакогенератора VGA (CP866).
+ *
+ * Исходники ядра хранятся в UTF-8, а знакогенератор загружен в CP866
+ * (см. vga_load_cyrillic_font): кириллица занимает байты 0x80..0xFF.
+ * Здесь кириллица U+0400..U+04FF переводится в соответствующие байты
+ * CP866, чтобы русские строки-литералы выводились корректно.
+ *
+ * Обрабатываются только двухбайтовые последовательности (ведущий байт
+ * 0xC2..0xDF). Коды драйвера клавиатуры (CP866: 0x80..0xAF, 0xE0..0xEF,
+ * 0xF0..0xF1) в этот диапазон не попадают, поэтому уже готовые символы
+ * (ввод с клавиатуры, ASCII) проходят без искажений.
+ *
+ * @param p Указатель на текущую позицию в строке; сдвигается на длину
+ *          разобранной последовательности.
+ * @return Байт для записи в видеопамять.
+ */
+static unsigned char utf8_to_cp866(const char **p) {
+    const unsigned char *s = (const unsigned char *)*p;
+    unsigned char c = s[0];
+
+    if (c >= 0xC2 && c <= 0xDF && (s[1] & 0xC0) == 0x80) {
+        unsigned int cp = ((unsigned int)(c & 0x1F) << 6) | (s[1] & 0x3F);
+        (*p) += 2;
+
+        if (cp == 0x0401) return 0xF0; /* Ё */
+        if (cp == 0x0451) return 0xF1; /* ё */
+        if (cp >= 0x0410 && cp <= 0x043F) return (unsigned char)(0x80 + (cp - 0x0410));
+        if (cp >= 0x0440 && cp <= 0x044F) return (unsigned char)(0xE0 + (cp - 0x0440));
+        return '?'; /* прочие двухбайтовые символы не поддерживаются */
+    }
+
+    (*p)++;
+    return c;
+}
+
+/**
  * @brief Выводит строку на экран в текущей позиции
  * 
  * Функция выводит строку ASCIIZ (завершающуюся нулем) в видеопамять,
@@ -164,26 +200,27 @@ void print_string(const char* str) {
     klog_feed(str);
     serial_write(str);
 
-    while (*str) {
-        if (*str == '\n') {
+    const char *p = str;
+    while (*p) {
+        unsigned char c = utf8_to_cp866(&p);
+
+        if (c == '\n') {
             cursor_pos = ((cursor_pos / 160) + 1) * 160;
             if (cursor_pos >= SCREEN_SIZE) {
                 scroll_screen();
             }
-            str++;
             continue;
         }
-        else if (*str == '\b') {
+        else if (c == '\b') {
             if (cursor_pos >= 2) {
                 cursor_pos -= 2;
                 VIDEO_MEMORY[cursor_pos] = ' ';
                 VIDEO_MEMORY[cursor_pos + 1] = 0x07;
             }
-            str++;
             continue;
         }
-        
-        VIDEO_MEMORY[cursor_pos] = *str++;
+
+        VIDEO_MEMORY[cursor_pos] = (char)c;
         VIDEO_MEMORY[cursor_pos + 1] = 0x07;
         cursor_pos += 2;
         
@@ -213,17 +250,19 @@ void print_string_color(const char* str, unsigned char fg_color, unsigned char b
 
     klog_feed(str);
 
-    while (*str) {
-        if (*str == '\n') {
+    const char *p = str;
+    while (*p) {
+        unsigned char c = utf8_to_cp866(&p);
+
+        if (c == '\n') {
             cursor_pos = ((cursor_pos / 160) + 1) * 160;
             if (cursor_pos >= SCREEN_SIZE) {
                 scroll_screen();
             }
-            str++;
             continue;
         }
         
-        VIDEO_MEMORY[cursor_pos] = *str++;
+        VIDEO_MEMORY[cursor_pos] = (char)c;
         VIDEO_MEMORY[cursor_pos + 1] = attribute;
         cursor_pos += 2;
         
@@ -298,7 +337,7 @@ void print_dec(int n) {
  */
 void print_hex(uint32_t n) {
     if (n == 0) {
-        char str[3] = {'0', 'x', '0'};
+        char str[4] = {'0', 'x', '0', '\0'};
         print_string_color(str, current_fg_color, current_bg_color);
         return;
     }
