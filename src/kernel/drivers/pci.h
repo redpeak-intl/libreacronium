@@ -37,6 +37,9 @@ void     pci_config_write32(uint8_t bus, uint8_t slot, uint8_t func, uint8_t off
 /* Найти первое устройство с заданными Vendor/Device ID. Возвращает 0 при успехе. */
 int pci_find_device(uint16_t vendor_id, uint16_t device_id, pci_device_t *out);
 
+/* Перечислить все найденные устройства на шине (команда lspci). */
+void pci_dump_devices(void);
+
 /* Включить доступ к MMIO (Memory Space) и Bus Master для устройства. */
 void pci_enable_mmio_busmaster(const pci_device_t *dev);
 

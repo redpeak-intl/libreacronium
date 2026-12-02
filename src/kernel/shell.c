@@ -8,6 +8,9 @@
 #include "video/video.h"
 #include "memory/memory.h"
 #include "drivers/pit.h"
+#include "drivers/pci.h"
+#include "idt/idt.h"
+#include "klog.h"
 #include "module/module.h"
 #include "fs/vfs.h"
 #include "sched/sched.h"
@@ -89,6 +92,129 @@ static uint32_t parse_u32(const char *s, uint32_t dflt) {
     return any ? v : dflt;
 }
 
+/* Вывести младший байт как две шестнадцатеричные цифры (для hexdump). */
+static void print_hex_byte(uint8_t b) {
+    const char *hex = "0123456789abcdef";
+    char s[3];
+    s[0] = hex[(b >> 4) & 0xF];
+    s[1] = hex[b & 0xF];
+    s[2] = '\0';
+    console_print(s);
+}
+
+/* Вывести 32-битное значение как 8 шестнадцатеричных цифр (адрес в hexdump). */
+static void print_hex32(uint32_t v) {
+    print_hex_byte((uint8_t)(v >> 24));
+    print_hex_byte((uint8_t)(v >> 16));
+    print_hex_byte((uint8_t)(v >> 8));
+    print_hex_byte((uint8_t)v);
+}
+
+/**
+ * @brief Показать содержимое файла в классическом hexdump-виде.
+ *
+ * Формат строки: смещение, 16 байт в hex, затем печатное представление
+ * (непечатаемые байты заменяются точкой).
+ */
+static void shell_hexdump(const char *path) {
+    void *buf = 0;
+    uint32_t n = 0;
+    int r = vfs_read_file(path, &buf, &n);
+    if (r != VFS_OK) {
+        console_print("hexdump: ");
+        console_println(vfs_strerror(r));
+        return;
+    }
+    const uint8_t *p = (const uint8_t *)buf;
+    for (uint32_t off = 0; off < n; off += 16) {
+        print_hex32(off);
+        console_print("  ");
+        for (uint32_t i = 0; i < 16; i++) {
+            if (off + i < n) print_hex_byte(p[off + i]);
+            else console_print("  ");
+            console_print(" ");
+            if (i == 7) console_print(" ");
+        }
+        console_print(" |");
+        for (uint32_t i = 0; i < 16 && off + i < n; i++) {
+            uint8_t c = p[off + i];
+            char s[2] = { (c >= 0x20 && c < 0x7F) ? (char)c : '.', '\0' };
+            console_print(s);
+        }
+        console_println("|");
+    }
+    if (n == 0) {
+        console_println("(empty file)");
+    }
+    if (buf) kfree(buf);
+}
+
+/* Имена всех команд shell (для автодополнения по Tab). NULL — конец списка. */
+static const char *shell_command_names[] = {
+    "help", "clear", "meminfo", "heapinfo", "free", "timerinfo", "uptime",
+    "lspci", "dmesg", "lsmod", "modinfo", "insmod", "modprobe", "rmmod",
+    "ls", "cd", "pwd", "cat", "hexdump", "mkdir", "rm", "cp", "mv",
+    "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp",
+    "sched", "reboot", "panic",
+    (const char *)0
+};
+
+/* Начинается ли s с префикса prefix. */
+static int starts_with(const char *s, const char *prefix) {
+    while (*prefix) {
+        if (*s != *prefix) return 0;
+        s++;
+        prefix++;
+    }
+    return 1;
+}
+
+int shell_complete(const char *prefix, char *out, int outmax) {
+    int matches = 0;
+    const char *only = 0;
+    for (int i = 0; shell_command_names[i]; i++) {
+        if (starts_with(shell_command_names[i], prefix)) {
+            matches++;
+            only = shell_command_names[i];
+        }
+    }
+    if (matches == 0) {
+        return 0;
+    }
+    if (matches == 1) {
+        int i = 0;
+        while (only[i] && i < outmax - 1) { out[i] = only[i]; i++; }
+        out[i] = '\0';
+        return 1;
+    }
+    /* Несколько совпадений — вычислим их общий префикс. */
+    int n = 0;
+    const char *base = (const char *)0;
+    for (int i = 0; shell_command_names[i]; i++) {
+        if (starts_with(shell_command_names[i], prefix)) {
+            base = shell_command_names[i];
+            break;
+        }
+    }
+    while (base && base[n]) {
+        char c = base[n];
+        int ok = 1;
+        for (int i = 0; shell_command_names[i]; i++) {
+            if (starts_with(shell_command_names[i], prefix) &&
+                shell_command_names[i][n] != c) {
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok) break;
+        n++;
+    }
+    if (n >= outmax) n = outmax - 1;
+    for (int i = 0; i < n; i++) out[i] = base[i];
+    out[n] = '\0';
+    return 2;
+}
+
 static void shell_print_help(void) {
     console_println("");
     console_println("libreacronium shell commands:");
@@ -96,8 +222,13 @@ static void shell_print_help(void) {
     console_println("  clear     - clear screen");
     console_println("  meminfo   - show physical memory info");
     console_println("  heapinfo  - show kernel heap info");
+    console_println("  free      - show memory usage summary");
     console_println("  timerinfo - show PIT timer info");
+    console_println("  uptime    - show time since boot");
+    console_println("  lspci     - list PCI devices");
+    console_println("  dmesg     - show kernel log (dmesg -c to clear)");
     console_println("  lsmod     - list loaded modules");
+    console_println("  modinfo N - show info about module N");
     console_println("  insmod N  - load module N (no dependencies)");
     console_println("  modprobe N- load module N with dependencies");
     console_println("  rmmod N   - unload module N");
@@ -105,22 +236,40 @@ static void shell_print_help(void) {
     console_println("  cd [path] - change directory");
     console_println("  pwd       - print working directory");
     console_println("  cat FILE  - print file contents");
+    console_println("  hexdump F - print file contents as hex");
     console_println("  mkdir DIR - create directory");
     console_println("  rm PATH   - remove file/directory");
+    console_println("  cp SRC DST- copy file");
+    console_println("  mv SRC DST- move/rename file");
     console_println("  write F T - create/overwrite file F with text T");
+    console_println("  echo TEXT - print TEXT");
     console_println("  mount     - list mounted filesystems");
     console_println("  ifconfig  - show network interface");
     console_println("  netstat   - show network stats and tasks");
     console_println("  ping IP   - send ICMP echo: ping IP [count]");
     console_println("  dhcp      - restart DHCP client");
     console_println("  sched     - list kernel tasks");
+    console_println("  reboot    - reboot the machine");
     console_println("  panic     - trigger kernel panic");
 }
 
 void shell_execute(const char *cmd) {
+    /* Копия строки с обрезкой ведущих и завершающих пробелов: shell должен
+       прощать хвостовые пробелы (в частности, после автодополнения по Tab,
+       которое дописывает пробел в конце имени команды). */
+    char line[160];
     cmd = str_skip_spaces(cmd);
-    int len = str_len(cmd);
-    if (len == 0) {
+    int n = 0;
+    while (cmd[n] != '\0' && n < (int)sizeof(line) - 1) {
+        line[n] = cmd[n];
+        n++;
+    }
+    while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')) {
+        n--;
+    }
+    line[n] = '\0';
+    cmd = line;
+    if (n == 0) {
         /* пустой ввод — ничего не делаем */
         return;
     }
@@ -137,8 +286,51 @@ void shell_execute(const char *cmd) {
         heap_dump_info();
     } else if (str_eq(cmd, "timerinfo")) {
         pit_dump_info();
+    } else if (str_eq(cmd, "lspci")) {
+        pci_dump_devices();
+    } else if (str_eq(cmd, "free")) {
+        uint32_t tp = physical_memory_manager.total_pages;
+        uint32_t fp = physical_memory_manager.free_pages;
+        console_println("              total        used        free");
+        console_print("Mem:   ");
+        print_dec((int)(tp * 4));
+        console_print("K       ");
+        print_dec((int)((tp - fp) * 4));
+        console_print("K       ");
+        print_dec((int)(fp * 4));
+        console_println("K");
+        console_print("Heap:  ");
+        print_dec((int)(kernel_heap.total_size / 1024));
+        console_print("K       ");
+        print_dec((int)(kernel_heap.used_size / 1024));
+        console_print("K       ");
+        print_dec((int)((kernel_heap.total_size - kernel_heap.used_size) / 1024));
+        console_println("K");
+    } else if (str_eq(cmd, "uptime")) {
+        uint32_t s = pit_get_time_ms() / 1000;
+        console_print("up ");
+        print_dec((int)(s / 3600));
+        console_print("h ");
+        print_dec((int)((s / 60) % 60));
+        console_print("m ");
+        print_dec((int)(s % 60));
+        console_print("s  (");
+        print_dec((int)pit_get_ticks());
+        console_println(" ticks)");
+    } else if (parse_cmd(cmd, "echo", &arg)) {
+        console_println(arg);
+    } else if (parse_cmd(cmd, "dmesg", &arg)) {
+        if (str_eq(arg, "-c")) {
+            klog_clear();
+        } else {
+            klog_dump();
+        }
     } else if (str_eq(cmd, "lsmod")) {
         module_list();
+    } else if (parse_cmd(cmd, "modinfo", &arg)) {
+        char name[64];
+        split_token(arg, name, sizeof(name));
+        module_info(name);
     } else if (parse_cmd(cmd, "insmod", &arg)) {
         module_load(arg);
     } else if (parse_cmd(cmd, "modprobe", &arg)) {
@@ -221,6 +413,64 @@ void shell_execute(const char *cmd) {
                 console_println(" bytes");
             }
         }
+    } else if (parse_cmd(cmd, "hexdump", &arg)) {
+        char name[128];
+        split_token(arg, name, sizeof(name));
+        if (!name[0]) {
+            console_println("hexdump: missing operand");
+        } else {
+            shell_hexdump(name);
+        }
+    } else if (parse_cmd(cmd, "cp", &arg)) {
+        char src[128], dst[128];
+        const char *rest = split_token(arg, src, sizeof(src));
+        split_token(rest, dst, sizeof(dst));
+        if (!src[0] || !dst[0]) {
+            console_println("cp: usage: cp SRC DST");
+        } else {
+            void *buf = 0;
+            uint32_t n = 0;
+            int r = vfs_read_file(src, &buf, &n);
+            if (r != VFS_OK) {
+                console_print("cp: ");
+                console_println(vfs_strerror(r));
+            } else {
+                int w = vfs_write_file(dst, buf ? buf : "", n, 1);
+                if (w < 0) {
+                    console_print("cp: ");
+                    console_println(vfs_strerror(w));
+                }
+                if (buf) kfree(buf);
+            }
+        }
+    } else if (parse_cmd(cmd, "mv", &arg)) {
+        char src[128], dst[128];
+        const char *rest = split_token(arg, src, sizeof(src));
+        split_token(rest, dst, sizeof(dst));
+        if (!src[0] || !dst[0]) {
+            console_println("mv: usage: mv SRC DST");
+        } else {
+            void *buf = 0;
+            uint32_t n = 0;
+            int r = vfs_read_file(src, &buf, &n);
+            if (r != VFS_OK) {
+                console_print("mv: ");
+                console_println(vfs_strerror(r));
+            } else {
+                int w = vfs_write_file(dst, buf ? buf : "", n, 1);
+                if (w < 0) {
+                    console_print("mv: ");
+                    console_println(vfs_strerror(w));
+                } else {
+                    int u = vfs_unlink(src);
+                    if (u != VFS_OK) {
+                        console_print("mv: ");
+                        console_println(vfs_strerror(u));
+                    }
+                }
+                if (buf) kfree(buf);
+            }
+        }
     } else if (str_eq(cmd, "mount")) {
         vfs_list_mounts();
     } else if (str_eq(cmd, "ifconfig")) {
@@ -242,6 +492,17 @@ void shell_execute(const char *cmd) {
             console_println("ping: usage: ping IP [count]");
         } else {
             net_ping(host, parse_u32(rest, 4));
+        }
+    } else if (str_eq(cmd, "reboot")) {
+        console_println("Rebooting...");
+        /* Сброс через контроллер клавиатуры 8042 (команда 0xFE). */
+        while (read_port(0x64) & 0x02) {
+            /* ждём готовности входного буфера */
+        }
+        write_port(0x64, 0xFE);
+        /* Если сброс не сработал — уходим в плотный halt. */
+        for (;;) {
+            __asm__ volatile("cli; hlt");
         }
     } else if (str_eq(cmd, "panic")) {
         kernel_panic("Manual panic triggered from shell.\n");

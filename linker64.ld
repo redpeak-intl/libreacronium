@@ -42,6 +42,7 @@ SECTIONS
     .kmod : {
         . = ALIGN(16);
         *(.kmod)
+        _kernel_load_end = .;
     }
 
     .bss  : { *(.bss) *(.bss.*) *(COMMON) }

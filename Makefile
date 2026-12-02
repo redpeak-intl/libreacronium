@@ -15,7 +15,7 @@ OBJDIR := $(BUILDDIR)/$(ARCH)
 
 # Загружаемые модули (.ko) — собираются отдельно и встраиваются в образ ядра.
 # Исходники лежат в modules/, имя модуля = имя файла без расширения.
-MODULES := hello world
+MODULES := hello world 8139too
 
 # Архитектурно-зависимые параметры сборки
 ifeq ($(ARCH),x86_64)
@@ -26,7 +26,8 @@ ifeq ($(ARCH),x86_64)
   MODULE_CFLAGS := -m64 -c -ffreestanding -nostdlib -Wall -Wextra -O2 \
                  -mno-red-zone -mno-sse -mno-mmx -mno-avx -mno-80387 \
                  -fno-pic -fno-pie -fno-common -fno-stack-protector \
-                 -fno-asynchronous-unwind-tables -Isrc/kernel/module
+                 -fno-asynchronous-unwind-tables -Isrc/kernel/module \
+                 -Isrc/kernel/linuxkpi/include
   LDFORMAT    := elf_x86_64
   LINKER      := linker64.ld
   BLOB_FORMAT := elf64-x86-64
@@ -42,7 +43,8 @@ else
   CFLAGS      := -m32 -c -ffreestanding -nostdlib -Wall -Wextra -g
   MODULE_CFLAGS := -m32 -c -ffreestanding -nostdlib -Wall -Wextra -O2 \
                  -fno-pic -fno-pie -fno-common -fno-stack-protector \
-                 -fno-asynchronous-unwind-tables -Isrc/kernel/module
+                 -fno-asynchronous-unwind-tables -Isrc/kernel/module \
+                 -Isrc/kernel/linuxkpi/include
   LDFORMAT    := elf_i386
   LINKER      := linker.ld
   BLOB_FORMAT := elf32-i386
@@ -64,17 +66,27 @@ GDB     := gdb
 
 # Общие пути включения для исходников ядра (относительно корня проекта).
 KINCLUDES := -Isrc/kernel -Isrc/kernel/net \
-             -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port
+             -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port \
+             -Isrc/kernel/linuxkpi/include
 CFLAGS += $(KINCLUDES)
 
 LDFLAGS := -m $(LDFORMAT) -T $(LINKER)
 
-# Устройства QEMU: e1000 в пользовательской сети (DHCP-сервер slirp).
-QEMU_NET := -netdev user,id=net0 -device e1000,netdev=net0
+# Параметры сборки загрузочного образа (CD/DVD и USB) через GRUB (BIOS).
+# GRUB_DIR — каталог BIOS-модулей GRUB (boot_hybrid.img, cdboot.img, *.mod).
+GRUB_DIR ?= /usr/lib64/grub/i386-pc
+GRUB_MODULES := biosdisk iso9660 part_msdos part_gpt search search_label \
+                configfile normal multiboot echo test ls cat all_video reboot halt
+ISO := acronium-$(ARCH).iso
+
+# Устройства QEMU: e1000 в пользовательской сети (DHCP-сервер slirp) и
+# rtl8139 — для проверки драйвера, портированного через слой LinuxKPI.
+QEMU_NET := -netdev user,id=net0 -device e1000,netdev=net0 \
+            -netdev user,id=net1 -device rtl8139,netdev=net1
 
 # Полные флаги для QEMU (включая режим вывода и ядро)
-QEMUFLAGS_RUN := -display curses -kernel $(KERNEL) $(QEMU_NET)
-QEMUFLAGS_DEBUG := -display curses -kernel $(KERNEL) $(QEMU_NET) -s -S
+QEMUFLAGS_RUN := -display gtk -kernel $(KERNEL) $(QEMU_NET)
+QEMUFLAGS_DEBUG := -display gtk -kernel $(KERNEL) $(QEMU_NET) -s -S
 
 # Поиск исходников (arch-зависимые asm выбираются по ARCH)
 ASM_SOURCES := $(BOOT_ASM) $(IDT_ASM)
@@ -92,7 +104,8 @@ C_SOURCES = $(wildcard src/kernel/*.c) \
             $(wildcard src/kernel/net/lwip/core/ipv4/*.c) \
             $(wildcard src/kernel/net/lwip/api/*.c) \
             src/kernel/net/lwip/netif/ethernet.c \
-            $(wildcard src/kernel/net/lwip/port/*.c)
+            $(wildcard src/kernel/net/lwip/port/*.c) \
+            $(wildcard src/kernel/linuxkpi/*.c)
 
 MODULE_KO := $(patsubst %, $(OBJDIR)/modules/%.ko, $(MODULES))
 MODULE_BLOBS := $(patsubst %, $(OBJDIR)/modules/%_blob.o, $(MODULES))
@@ -106,7 +119,7 @@ C_OBJECTS = $(patsubst src/%.c, $(OBJDIR)/%.o, $(C_SOURCES))
 OBJECTS = $(ASM_OBJECTS) $(C_OBJECTS) $(MODULE_BLOBS)
 
 # Основные цели
-.PHONY: all i686 x86_64 clean run debug help
+.PHONY: all i686 x86_64 clean run debug iso iso-clean help
 
 # Сборка обоих таргетов
 all: i686 x86_64
@@ -117,6 +130,28 @@ i686:
 
 x86_64:
 	@$(MAKE) --no-print-directory ARCH=x86_64 kernel-x86_64
+
+# Сборка загрузочного образа (гибридный CD/DVD + USB) с текущим ядром.
+# Образ грузится через GRUB (legacy BIOS) как с оптического диска, так и с
+# USB-накопителя: запись на флешку — `dd if=$(ISO) of=/dev/sdX bs=4M`.
+iso: $(KERNEL)
+	@echo -e "\n💿 \033[1;36mСборка загрузочного образа $(ISO) ($(ARCH))...\033[0m"
+	@rm -rf $(BUILDDIR)/iso
+	@mkdir -p $(BUILDDIR)/iso/boot/grub
+	@cp $(KERNEL) $(BUILDDIR)/iso/boot/
+	@printf 'set timeout=0\nmenuentry "libreacronium $(ARCH)" {\n    multiboot /boot/%s\n    boot\n}\n' "$(KERNEL)" > $(BUILDDIR)/iso/boot/grub/grub.cfg
+	@cp $(GRUB_DIR)/*.mod $(GRUB_DIR)/*.lst $(BUILDDIR)/iso/boot/grub/ 2>/dev/null || true
+	@grub-mkimage -O i386-pc -p /boot/grub -o $(BUILDDIR)/core.img $(GRUB_MODULES)
+	@cat $(GRUB_DIR)/cdboot.img $(BUILDDIR)/core.img > $(BUILDDIR)/iso/boot/grub/eltorito.img
+	@xorriso -as mkisofs -o $(ISO) -V ACRONIUM \
+	    -b boot/grub/eltorito.img -no-emul-boot -boot-load-size 4 -boot-info-table \
+	    --grub2-boot-info --grub2-mbr $(GRUB_DIR)/boot_hybrid.img \
+	    $(BUILDDIR)/iso >/dev/null
+	@echo -e "✅ \033[1;32mГотово: $(ISO)\033[0m"
+
+# Удаление собранного образа
+iso-clean:
+	@rm -f $(ISO)
 
 # Запуск в QEMU (для текущей ARCH)
 run: $(KERNEL)
@@ -176,6 +211,8 @@ help:
 	@echo -e "  \033[1;36mmake i686\033[0m             — собрать только 32-битное ядро (kernel-i686)"
 	@echo -e "  \033[1;36mmake x86_64\033[0m           — собрать только 64-битное ядро (kernel-x86_64)"
 	@echo -e "  \033[1;36mmake ARCH=x86_64 run\033[0m   — запустить выбранную архитектуру в QEMU"
+	@echo -e "  \033[1;36mmake iso\033[0m             — собрать загрузочный образ (CD/DVD + USB)"
+	@echo -e "  \033[1;36mmake iso-clean\033[0m       — удалить загрузочный образ"
 	@echo -e "  \033[1;36mmake debug\033[0m            — отладка (QEMU + GDB)"
 	@echo -e "  \033[1;36mmake clean\033[0m            — очистить проект"
 	@echo -e "  \033[1;36mmake help\033[0m             — эта справка"

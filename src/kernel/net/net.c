@@ -28,6 +28,7 @@
 #include "drivers/pit.h"
 #include "sched/sched.h"
 #include "video/video.h"
+#include "linuxkpi/linuxkpi.h"
 
 #include <string.h>
 
@@ -47,6 +48,9 @@ static void net_rx_thread(void *arg) {
     (void)arg;
     for (;;) {
         ethernetif_poll(&netif_eth0);
+        /* Опрашиваем приёмные кольца устройств, зарегистрированных через
+         * слой LinuxKPI (драйверы, портированные из Linux). */
+        kpi_net_poll();
         sched_sleep_ms(5);
     }
 }
@@ -96,6 +100,10 @@ void net_init(void) {
     sched_create("netrx", net_rx_thread, NULL, 4096);
 
     net_initialized = 1;
+}
+
+int net_is_up(void) {
+    return net_initialized;
 }
 
 /* ------------------------------------------------------------------ */
@@ -151,6 +159,11 @@ void net_ifconfig(void) {
     }
     print_string("\n");
 #endif
+
+    /* Интерфейсы, зарегистрированные драйверами через слой LinuxKPI. */
+    if (kpi_net_count() > 0) {
+        kpi_net_dump();
+    }
 }
 
 void net_stat(void) {

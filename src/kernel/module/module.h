@@ -138,4 +138,12 @@ int module_probe(const char *name);
  */
 void module_list(void);
 
+/**
+ * @brief Показать сведения о модуле по имени (команда modinfo).
+ *
+ * Работает и для загруженного модуля, и для встроенного, но ещё не
+ * загруженного (тогда сообщается, что он доступен).
+ */
+void module_info(const char *name);
+
 #endif /* KERNEL_MODULE_H */

@@ -18,11 +18,27 @@
 section .text
         align 4
         dd 0x1BADB002              ; Магическое число Multiboot
-        dd 0x02                    ; Флаги: запросить информацию о памяти (mem_*)
-        dd - (0x1BADB002 + 0x02)   ; Контрольная сумма
+        dd 0x10002                 ; Флаги: mem_* (0x02) + AOUT-kludge (0x10000)
+        dd - (0x1BADB002 + 0x10002); Контрольная сумма
+        ;
+        ; AOUT-kludge (обязателен для QEMU). Встроенный загрузчик QEMU
+        ; отказывается грузить 64-битный ELF по обычному пути multiboot
+        ; («Cannot load x86-64 image, give a 32bit one»). Установка флага
+        ; bit 16 заставляет его использовать «сырые» адреса ниже и просто
+        ; скопировать файл по образцу плоского бинарника. GRUB также
+        ; поддерживает эти поля.
+        ;
+        dd _kernel_start           ; header_addr   — адрес самого заголовка
+        dd _kernel_start           ; load_addr     — адрес загрузки образа
+        dd _kernel_load_end        ; load_end_addr — конец файловых данных
+        dd _kernel_end             ; bss_end_addr  — конец секции BSS
+        dd start                   ; entry_addr    — точка входа (32-бит)
 
 global start
 extern kmain
+extern _kernel_start
+extern _kernel_load_end
+extern _kernel_end
 
 start:
         cli                        ; Прерывания пока запрещены
