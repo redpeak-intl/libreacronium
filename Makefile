@@ -78,8 +78,8 @@ QEMU_NET := -netdev user,id=net0 -device e1000,netdev=net0 \
             -netdev user,id=net1 -device rtl8139,netdev=net1
 
 # Полные флаги для QEMU (включая режим вывода и ядро)
-QEMUFLAGS_RUN := -display curses -kernel $(KERNEL) $(QEMU_NET)
-QEMUFLAGS_DEBUG := -display curses -kernel $(KERNEL) $(QEMU_NET) -s -S
+QEMUFLAGS_RUN := -display gtk -kernel $(KERNEL) $(QEMU_NET)
+QEMUFLAGS_DEBUG := -display gtk -kernel $(KERNEL) $(QEMU_NET) -s -S
 
 # Поиск исходников (arch-зависимые asm выбираются по ARCH)
 ASM_SOURCES := $(BOOT_ASM) $(IDT_ASM)
