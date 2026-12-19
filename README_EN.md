@@ -30,7 +30,7 @@ trying out new OS concepts.
 | Output | VGA text mode (80×25) with a Cyrillic character generator (CP866) + serial port (COM1) |
 | Logging | Kernel ring log — `klog` / `dmesg` |
 | Filesystem | VFS + FAT32 |
-| Disk | Block layer + ATA (PIO) |
+| Disk | Block layer + ATA (PIO) + AHCI (SATA) |
 | Scheduler | Simple round-robin task scheduler |
 | Networking | lwIP stack, e1000 driver, DHCP, ICMP (`ping`) |
 | Modules | Loadable `.ko` (relocatable ELF), symbol export, bundled modules `hello`, `world`, `8139too` |
@@ -149,7 +149,7 @@ src/
     drivers/     keyboard, PIT, PCI, e1000 (plus a drivers README)
     idt/         IDT and exception handlers
     memory/      PMM, heap, utilities
-    block/       block layer and ATA
+    block/       block layer, ATA and AHCI
     fs/          VFS and FAT32
     module/      .ko loader, ELF, symbol export
     linuxkpi/    Linux driver compatibility layer

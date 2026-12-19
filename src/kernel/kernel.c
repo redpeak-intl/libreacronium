@@ -3,6 +3,9 @@
  * @brief Главный файл ядра - точка входа в систему
  */
 
+ /* Версия ядра LibreAcronium (единственная точка её задания). */
+#define ACRONIUM_VERSION "26.12.1"
+
  #include "video/video.h"
  #include "idt/idt.h"
  #include "drivers/keyboard.h"
@@ -13,6 +16,7 @@
  #include "module/module.h"
  #include "block/block.h"
  #include "block/ata.h"
+ #include "block/ahci.h"
  #include "fs/vfs.h"
  #include "fs/fat32.h"
  #include "sched/sched.h"
@@ -57,22 +61,30 @@
 
      /* Вывод информации о ядре */
      const char *kernel_name = "\nLibreAcronium\n";
+     const char *kernel_ver  = "version " ACRONIUM_VERSION "\n";
      const char *kernel_msg = "(c) 2026 REDPEAK Software\n";
-     
+
      // Название ядра с цветовым оформлением
      print_string_color(kernel_name, COLOR_GREEN, COLOR_RED);
+     // Версия ядра
+     print_string_color(kernel_ver, COLOR_WHITE, COLOR_BLACK);
      // Информация о копирайте
      print_string(kernel_msg);
 
      /* Инициализация подсистемы загружаемых модулей */
      module_subsystem_init();
 
-     /* Блочный слой и файловые системы */
+     /* Блочный слой и файловые системы.
+        AHCI (SATA) пробуем первым: если найден sda, он становится корневым
+        диском; ATA PIO (hda) остаётся для эмуляции legacy IDE. */
      block_init();
-     struct block_device *hda = ata_init();
+     struct block_device *rootdev = ahci_init();
+     if (!rootdev) {
+         rootdev = ata_init();
+     }
      vfs_init();
-     if (hda) {
-         struct vfs_fs *rootfs = fat32_mount(hda);
+     if (rootdev) {
+         struct vfs_fs *rootfs = fat32_mount(rootdev);
          if (rootfs) {
              vfs_mount("/", rootfs);
          }
