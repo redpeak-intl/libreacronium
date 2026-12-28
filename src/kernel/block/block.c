@@ -93,3 +93,43 @@ void block_dump_info(void) {
         print_string(" sectors)\n");
     }
 }
+
+/* ---- RAM-диск: образ в памяти (Multiboot-модуль disk.img) ---- */
+
+struct ramdisk {
+    struct block_device dev;   /* первым полем — приведение dev* <-> ramdisk* */
+    const uint8_t *base;
+};
+
+static int ramdisk_read(struct block_device *dev, uint32_t lba,
+                        uint8_t *buffer, uint32_t count) {
+    const struct ramdisk *rd = (const struct ramdisk *)dev;
+    const uint8_t *src = rd->base + lba * BLOCK_SECTOR_SIZE;
+    for (uint32_t i = 0; i < count * BLOCK_SECTOR_SIZE; i++) buffer[i] = src[i];
+    return 0;
+}
+
+static int ramdisk_write(struct block_device *dev, uint32_t lba,
+                         const uint8_t *buffer, uint32_t count) {
+    const struct ramdisk *rd = (const struct ramdisk *)dev;
+    uint8_t *dst = (uint8_t *)rd->base + lba * BLOCK_SECTOR_SIZE;
+    for (uint32_t i = 0; i < count * BLOCK_SECTOR_SIZE; i++) dst[i] = buffer[i];
+    return 0;
+}
+
+static struct ramdisk g_ramdisk;
+
+struct block_device *ramdisk_init(const char *name, const void *data, uint32_t size) {
+    if (!data || size < BLOCK_SECTOR_SIZE) {
+        return (struct block_device *)0;
+    }
+    g_ramdisk.dev.name = name;
+    g_ramdisk.dev.sector_count = size / BLOCK_SECTOR_SIZE;
+    g_ramdisk.dev.read = ramdisk_read;
+    g_ramdisk.dev.write = ramdisk_write;
+    g_ramdisk.base = (const uint8_t *)data;
+    if (block_register(&g_ramdisk.dev) != 0) {
+        return (struct block_device *)0;
+    }
+    return &g_ramdisk.dev;
+}

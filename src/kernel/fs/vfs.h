@@ -28,6 +28,7 @@
 #define VFS_EISDIR    -6   /* это каталог              */
 #define VFS_ENOTEMPTY -7   /* каталог не пуст          */
 #define VFS_EINVAL    -8   /* неверные аргументы       */
+#define VFS_EROFS     -10  /* носитель только для чтения */
 
 struct vfs_fs;
 

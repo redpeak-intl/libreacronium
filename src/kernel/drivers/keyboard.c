@@ -10,6 +10,7 @@
  */
 
 #include "keyboard.h"
+#include "../gfx/gfx.h"
 #include "../video/video.h"
 #include "../idt/idt.h"
 #include "../memory/memory.h"
@@ -79,7 +80,7 @@ unsigned char keyboard_grab_read(void) {
  * @note Если буфер полон, символ теряется.
  */
 static void keyboard_push(char c) {
-    if (grab_on) {                       /* клавиатурой владеет дисплей-сервер */
+    if (grab_on && !gfx_is_tty()) {      /* клавиатурой владеет дисплей-сервер */
         unsigned int n = (grab_head + 1) % sizeof(grab_buffer);
         if (n != grab_tail) { grab_buffer[grab_head] = c; grab_head = n; }
         return;
@@ -167,6 +168,18 @@ void keyboard_init(void) {
  * Разбор одного скан-кода (набор 1). Общий для PS/2 и USB.
  */
 void keyboard_process_scancode(unsigned char keycode) {
+    /* Ctrl+Alt+F1 — графика, Ctrl+Alt+F2 — tty. */
+    static int ctrl, alt;
+    if (keycode != KEY_EXTENDED) {
+        int down = !(keycode & KEY_RELEASED), code = keycode & 0x7F;
+        if (code == 0x1D) ctrl = down;                  /* левый и правый */
+        if (code == 0x38 && !e0_prefix) alt = down;     /* только левый */
+        if (ctrl && alt && down && !e0_prefix && (code == 0x3B || code == 0x3C)) {
+            gfx_set_tty(code == 0x3C);
+            return;
+        }
+    }
+
     /* Расширенные (E0-префиксные) клавиши: стрелки, Right Alt и др. */
     if (keycode == KEY_EXTENDED) {
         e0_prefix = 1;

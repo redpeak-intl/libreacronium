@@ -8,4 +8,7 @@ void usb_init(void);
 /* Запустить фоновую задачу опроса HID и горячего подключения. */
 void usb_hid_start(void);
 
+/* Вывести список подключённых USB-устройств (для команды shell `usb`). */
+void usb_list_devices(void);
+
 #endif

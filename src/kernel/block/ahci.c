@@ -34,6 +34,7 @@
 #include "../drivers/pci.h"
 #include "../video/video.h"
 #include "../memory/memory.h"
+#include "../gfx/gfx.h"
 
 /* Класс PCI: массовое хранение / SATA / режим AHCI. */
 #define PCI_CLASS_MASS_STORAGE 0x01
@@ -153,6 +154,7 @@ struct fis_reg_h2d {
 #define AHCI_CMD_LIST_SIZE  (AHCI_CMD_SLOTS * sizeof(struct ahci_cmd_hdr))
 
 struct ahci_port {
+    struct block_device  bd;         /* первым: по dev находим порт */
     uint8_t              index;
     volatile uint8_t    *regs;       /* Abar + 0x100 + index * 0x80    */
     struct ahci_cmd_hdr *cmd_list;   /* выровнен на 1 KiB              */
@@ -163,8 +165,10 @@ struct ahci_port {
 };
 
 static uint8_t            *g_abar;
-static struct ahci_port    g_port;
-static struct block_device g_ahci_sda = { "sda", 0, 0, 0 };
+#define AHCI_MAX_DISKS 4
+static struct ahci_port    g_ports[AHCI_MAX_DISKS];
+static int                 g_disks;
+static int                 g_booting;
 
 /* ====================================================================== */
 /*  MMIO                                                                  */
@@ -182,92 +186,75 @@ static inline void mmio_wr(volatile uint8_t *base, uint32_t off, uint32_t v) {
 /*  Ожидание завершения                                                   */
 /* ====================================================================== */
 
-/* Ждём обнуления бита 0 PxCI (наша команда в слоте 0 завершена). */
-static int ahci_wait_ci(volatile uint8_t *p) {
-    for (uint32_t i = 0; i < 20000000u; i++) {
-        if ((mmio_rd(p, PORT_CI) & 1u) == 0) {
-            return 0;
-        }
-    }
-    return -1;
+static uint64_t rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
 }
 
-/* Ждём, пока порт не занят: BSY=0, DRQ=0. */
+/* Ждать (reg & mask) == want не меньше ms миллисекунд (считая CPU до 4 ГГц). */
+static int ahci_wait(volatile uint8_t *base, uint32_t off, uint32_t mask,
+                     uint32_t want, uint32_t ms) {
+    uint64_t end = rdtsc() + (uint64_t)ms * 4000000u;
+    do {
+        if ((mmio_rd(base, off) & mask) == want) return 0;
+        __asm__ volatile("pause");
+    } while (rdtsc() < end);
+    return (mmio_rd(base, off) & mask) == want ? 0 : -1;
+}
+
+/* Строка на экран сразу: если дальше зависнет, будет видно, где именно. */
+static void ahci_log(const char *what, uint32_t value) {
+    print_string("    ahci: ");
+    print_string(what);
+    print_string(" ");
+    print_hex(value);
+    print_string("\n");
+    if (g_booting) gfx_flush();
+}
+
 static int ahci_wait_idle(volatile uint8_t *p) {
-    for (uint32_t i = 0; i < 20000000u; i++) {
-        uint32_t tfd = mmio_rd(p, PORT_TFD);
-        if (!(tfd & (TFD_BSY | TFD_DRQ))) {
-            return 0;
-        }
-    }
-    return -1;
+    return ahci_wait(p, PORT_TFD, TFD_BSY | TFD_DRQ, 0, 10000);
 }
-
-/* ====================================================================== */
-/*  Инициализация порта                                                   */
-/* ====================================================================== */
 
 /* Остановить порт: ST=0, FRE=0, дождаться CR=0/FR=0. */
 static void ahci_port_stop(volatile uint8_t *p) {
     mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) & ~CMD_ST);
-    for (uint32_t i = 0; i < 1000000u; i++) {
-        if (!(mmio_rd(p, PORT_CMD) & CMD_CR)) break;
-    }
+    ahci_wait(p, PORT_CMD, CMD_CR, 0, 500);
     mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) & ~CMD_FRE);
-    for (uint32_t i = 0; i < 1000000u; i++) {
-        if (!(mmio_rd(p, PORT_CMD) & CMD_FR)) break;
-    }
-}
-
-/* Ждём, пока на порту будет осмысленная сигнатура и BSY=0. */
-static int ahci_wait_sig(volatile uint8_t *p) {
-    for (uint32_t i = 0; i < 20000000u; i++) {
-        uint32_t tfd = mmio_rd(p, PORT_TFD);
-        uint32_t sig = mmio_rd(p, PORT_SIG);
-        if (sig != 0xFFFFFFFFu && !(tfd & (TFD_BSY | TFD_DRQ))) {
-            return 0;
-        }
-    }
-    return -1;
+    ahci_wait(p, PORT_CMD, CMD_FR, 0, 500);
 }
 
 /*
- * Подготовить порт: остановить, при необходимости сделать COMRESET и
- * дождаться, пока диск будет готов (link up + корректный PxSIG).
- *
- * COMRESET выполняется только если диск сразу не готов: лишний сброс
- * заставляет QEMU-диск надолго уходить в состояние инициализации.
- * Порт остаётся остановленным (ST=0, FRE=0): таблицы программируются
- * до запуска, чтобы HBA не писал FIS по нулевому адресу.
+ * Дождаться диска. CLB/FB уже запрограммированы, порт остановлен.
+ * Приём FIS (FRE) включается ДО сброса: иначе ответ диска с сигнатурой
+ * и статусом некуда принять, и PxTFD/PxSIG не обновятся.
  */
 static int ahci_link_up(volatile uint8_t *p) {
-    ahci_port_stop(p);
-
-    mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) & ~CMD_SUD);
-    mmio_wr(p, PORT_SERR, 0xFFFFFFFFu);              /* сброс ошибок */
-    mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) | CMD_SUD);
-
-    /* Если устройство уже готово и поднято — сбрасывать не нужно. */
-    uint32_t det = mmio_rd(p, PORT_SSTS) & SSTS_DET_MASK;
-    if (det == SSTS_DET_PRESENT && ahci_wait_sig(p) == 0) {
+    mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) | CMD_SUD | (1u << 2) | CMD_FRE);
+    int linked = !ahci_wait(p, PORT_SSTS, SSTS_DET_MASK, SSTS_DET_PRESENT, 200);
+    mmio_wr(p, PORT_SERR, 0xFFFFFFFFu);
+    if (linked && !ahci_wait(p, PORT_TFD, TFD_BSY | TFD_DRQ, 0, 1000) &&
+        mmio_rd(p, PORT_SIG) != 0xFFFFFFFFu)
         return 0;
-    }
-    if (det == 0) {
+    if (!linked && (mmio_rd(p, PORT_SSTS) & SSTS_DET_MASK) == 0)
         return -1;   /* порт пуст */
-    }
 
-    /* DET=1 (~2 мс), затем DET=0 — COMRESET. */
+    ahci_log("COMRESET, SSTS", mmio_rd(p, PORT_SSTS));
     mmio_wr(p, PORT_SCTL, (mmio_rd(p, PORT_SCTL) & ~0xFu) | 1u);
-    for (volatile uint32_t i = 0; i < 2000000u; i++) { }
+    uint64_t end = rdtsc() + 10000000u;              /* не меньше 2 мс */
+    while (rdtsc() < end) { }
     mmio_wr(p, PORT_SCTL, mmio_rd(p, PORT_SCTL) & ~0xFu);
-
-    for (uint32_t i = 0; i < 20000000u; i++) {
-        if ((mmio_rd(p, PORT_SSTS) & SSTS_DET_MASK) == SSTS_DET_PRESENT &&
-            ahci_wait_sig(p) == 0) {
-            return 0;
-        }
+    if (ahci_wait(p, PORT_SSTS, SSTS_DET_MASK, SSTS_DET_PRESENT, 1000)) {
+        ahci_log("no link, SSTS", mmio_rd(p, PORT_SSTS));
+        return -1;
     }
-    return -1;
+    mmio_wr(p, PORT_SERR, 0xFFFFFFFFu);
+    if (ahci_wait_idle(p)) {                         /* раскрутка диска */
+        ahci_log("disk stays busy, TFD", mmio_rd(p, PORT_TFD));
+        return -1;
+    }
+    return 0;
 }
 
 /* Запустить порт: ST=1, FRE=1, дождаться CR=1/FR=1.
@@ -275,15 +262,11 @@ static int ahci_link_up(volatile uint8_t *p) {
    «все единицы» нельзя — QEMU такие биты не сбрасывает (они висят). */
 static int ahci_port_start(volatile uint8_t *p) {
     mmio_wr(p, PORT_IE, 0);             /* работаем опросом */
+    mmio_wr(p, PORT_SERR, 0xFFFFFFFFu);
     mmio_wr(p, PORT_IS, 0xFFFFFFFFu);
-    mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) | CMD_ST | CMD_FRE);
-    for (uint32_t i = 0; i < 2000000u; i++) {
-        uint32_t v = mmio_rd(p, PORT_CMD);
-        if ((v & CMD_CR) && (v & CMD_FR)) {
-            return 0;
-        }
-    }
-    return -1;
+    mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) | CMD_FRE);
+    mmio_wr(p, PORT_CMD, mmio_rd(p, PORT_CMD) | CMD_ST);
+    return ahci_wait(p, PORT_CMD, CMD_CR, CMD_CR, 500);
 }
 
 /* ====================================================================== */
@@ -342,8 +325,16 @@ static int ahci_send_cmd(struct ahci_port *ap, void *buffer,
     mmio_wr(p, PORT_IS, 0xFFFFFFFFu);   /* сбросить статусы прерываний */
     mmio_wr(p, PORT_CI, 1u);            /* запустить слот 0 */
 
-    if (ahci_wait_ci(p) != 0) {
-        return -1;
+    /* Ждём завершения или ошибки: при ошибке бит CI сам не сбросится. */
+    uint64_t end = rdtsc() + 10000ull * 4000000u;
+    while ((mmio_rd(p, PORT_CI) & 1u) &&
+           !(mmio_rd(p, PORT_IS) & (IS_TFES | IS_HBFS | IS_HBDS | IS_IFS))) {
+        if (rdtsc() > end) {
+            ahci_log("command timeout, TFD", mmio_rd(p, PORT_TFD));
+            ahci_port_stop(p);
+            ahci_port_start(p);
+            return -1;
+        }
     }
 
     uint32_t tfd = mmio_rd(p, PORT_TFD);
@@ -361,6 +352,8 @@ static int ahci_send_cmd(struct ahci_port *ap, void *buffer,
         print_string(" PRDBC ");
         print_hex(ap->cmd_list[0].prdbc);
         print_string("\n");
+        ahci_port_stop(p);          /* иначе порт не примет следующую команду */
+        ahci_port_start(p);
         return -1;
     }
     return 0;
@@ -374,8 +367,7 @@ static int ahci_send_cmd(struct ahci_port *ap, void *buffer,
 
 static int ahci_read_sectors(struct block_device *dev, uint32_t lba,
                              uint8_t *buffer, uint32_t count) {
-    struct ahci_port *ap = &g_port;
-    (void)dev;
+    struct ahci_port *ap = (struct ahci_port *)dev;
 
     if (count == 0) return 0;
     if (lba >= ap->sectors || count > ap->sectors - lba) return -1;
@@ -398,8 +390,7 @@ static int ahci_read_sectors(struct block_device *dev, uint32_t lba,
 
 static int ahci_write_sectors(struct block_device *dev, uint32_t lba,
                               const uint8_t *buffer, uint32_t count) {
-    struct ahci_port *ap = &g_port;
-    (void)dev;
+    struct ahci_port *ap = (struct ahci_port *)dev;
 
     if (count == 0) return 0;
     if (lba >= ap->sectors || count > ap->sectors - lba) return -1;
@@ -540,149 +531,86 @@ static int ahci_find_controller(pci_device_t *out, int start_dev) {
     return -1;
 }
 
-/*
- * Поднять один контроллер: включить AHCI, найти порт с диском,
- * запрограммировать DMA-структуры и выполнить IDENTIFY.
- * Возвращает 0 при успехе.
- */
-static int ahci_bring_up(const pci_device_t *dev) {
-    uint32_t raw_bar = dev->bar[5];
-    int bar_is_64 = ((raw_bar & 0x6) == 0x4) && (dev->func < 5);
+/* DMA-структуры, связь и IDENTIFY одного порта; при успехе диск регистрируется. */
+static void ahci_setup(uint8_t index) {
+    static const char *const names[AHCI_MAX_DISKS] = { "sda", "sdb", "sdc", "sdd" };
+    struct ahci_port *ap = &g_ports[g_disks];
+    volatile uint8_t *p = g_abar + 0x100 + (uint32_t)index * 0x80;
+    ap->index = index;
+    ap->regs  = p;
+    if (!(mmio_rd(p, PORT_SSTS) & SSTS_DET_MASK) && !(mmio_rd(g_abar, 0) & (1u << 27)))
+        return;                               /* пусто и без поочерёдной раскрутки */
 
-    /* BAR5 — база HBA_MEM. 64-битный BAR для нашего ядра даёт 32-битную
-       часть (выше 4 GiB MMIO не адресуется без пейджинга). */
-    uint32_t bar5 = pci_bar_mmio_base(dev, 5);
-    if (bar5 == 0) {
-        print_string("    BAR5 is not MMIO");
-        if (bar_is_64) print_string(" (64-bit)");
-        print_string("\n");
-        return -1;
+    ahci_port_stop(p);
+    if (!ap->cmd_list) {
+        ap->cmd_list = (struct ahci_cmd_hdr *)ahci_alloc_aligned(AHCI_CMD_LIST_SIZE, 1024);
+        ap->fis_area = (uint8_t *)ahci_alloc_aligned(AHCI_FIS_SIZE, 256);
+        ap->cmd_tbl  = (struct ahci_cmd_tbl *)ahci_alloc_aligned(sizeof(struct ahci_cmd_tbl), 128);
     }
+    if (!ap->cmd_list || !ap->fis_area || !ap->cmd_tbl) return;
+    memory_set(ap->cmd_list, 0, AHCI_CMD_LIST_SIZE);
+    memory_set(ap->fis_area, 0, AHCI_FIS_SIZE);
+    memory_set(ap->cmd_tbl, 0, sizeof(struct ahci_cmd_tbl));
+    mmio_wr(p, PORT_CLB,  (uint32_t)(uintptr_t)ap->cmd_list);
+    mmio_wr(p, PORT_CLBU, 0);
+    mmio_wr(p, PORT_FB,   (uint32_t)(uintptr_t)ap->fis_area);
+    mmio_wr(p, PORT_FBU,  0);
+    ap->cmd_list[0].ctba  = (uint32_t)(uintptr_t)ap->cmd_tbl;
+    ap->cmd_list[0].ctbau = 0;
 
+    if (ahci_link_up(p) != 0) return;
+    ahci_log("port", index);
+    ahci_log("signature", mmio_rd(p, PORT_SIG));
+    if (mmio_rd(p, PORT_SIG) != SIG_ATA) return;          /* ATAPI, PMP */
+    if (ahci_port_start(p) != 0) { ahci_log("port start failed, CMD", mmio_rd(p, PORT_CMD)); return; }
+    if (ahci_identify(ap) != 0) { ahci_log("IDENTIFY failed, TFD", mmio_rd(p, PORT_TFD)); return; }
+
+    ap->bd.name = names[g_disks];
+    ap->bd.sector_count = ap->sectors;
+    ap->bd.read  = ahci_read_sectors;
+    ap->bd.write = ahci_write_sectors;
+    if (block_register(&ap->bd) != 0) return;
+    g_disks++;
+    print_string("  - ");
+    print_string(ap->bd.name);
+    print_string(": ");
+    print_dec((int)(ap->sectors / 2048));
+    print_string(" MiB\n");
+    gfx_flush();
+}
+
+static void ahci_bring_up(const pci_device_t *dev) {
+    uint32_t bar5 = pci_bar_mmio_base(dev, 5);
+    if (bar5 == 0) { print_string("    BAR5 is not MMIO\n"); return; }
     pci_enable_mmio_busmaster(dev);
     g_abar = (uint8_t *)(uintptr_t)bar5;
-
-    /* Включаем AHCI-режим. */
     mmio_wr(g_abar, HBA_GHC, mmio_rd(g_abar, HBA_GHC) | GHC_AE);
 
+    /* Забрать контроллер у BIOS (CAP2.BOH -> BOHC). */
+    if (mmio_rd(g_abar, 0x24) & 1u) {
+        mmio_wr(g_abar, 0x28, mmio_rd(g_abar, 0x28) | 2u);
+        if (ahci_wait(g_abar, 0x28, 1u, 0, 2000)) ahci_log("BIOS keeps HBA, BOHC", mmio_rd(g_abar, 0x28));
+    }
+
     uint32_t pi = mmio_rd(g_abar, HBA_PI);
-
-    print_string("  - ");
-    print_dec(dev->bus); print_string(":");
-    print_dec(dev->slot); print_string(".");
-    print_dec(dev->func);
-    print_string(" VS ");
-    print_hex(mmio_rd(g_abar, HBA_VS));
-    print_string(" PI ");
-    print_hex(pi);
-    print_string("\n");
-
-    /* Ищем порт с обычным ATA-диском; пустые пропускаем. */
-    int port = -1;
-    for (uint8_t i = 0; i < 32; i++) {
-        if (!(pi & (1u << i))) {
-            continue;
-        }
-
-        volatile uint8_t *p = g_abar + 0x100 + (uint32_t)i * 0x80;
-
-        if (ahci_link_up(p) != 0) {
-            continue;
-        }
-        /* ATAPI (0xEB140101) и PMP (0xC33C0101) пока не поддерживаются. */
-        if (mmio_rd(p, PORT_SIG) != SIG_ATA) {
-            continue;
-        }
-
-        g_port.index = i;
-        g_port.regs  = p;
-        port = i;
-        break;
-    }
-
-    if (port < 0) {
-        return -1;
-    }
-
-    print_string("  - port ");
-    print_dec(port);
-    print_string(": SATA disk present\n");
-
-    /* DMA-структуры: командный лист, FIS-область, командная таблица. */
-    g_port.cmd_list = (struct ahci_cmd_hdr *)ahci_alloc_aligned(
-        AHCI_CMD_LIST_SIZE, 1024);
-    g_port.fis_area = (uint8_t *)ahci_alloc_aligned(AHCI_FIS_SIZE, 256);
-    g_port.cmd_tbl  = (struct ahci_cmd_tbl *)ahci_alloc_aligned(
-        sizeof(struct ahci_cmd_tbl), 128);
-
-    if (!g_port.cmd_list || !g_port.fis_area || !g_port.cmd_tbl) {
-        print_string_color("out of memory\n", COLOR_YELLOW, COLOR_BLACK);
-        return -1;
-    }
-    memory_set(g_port.cmd_list, 0, AHCI_CMD_LIST_SIZE);
-    memory_set(g_port.fis_area, 0, AHCI_FIS_SIZE);
-    memory_set(g_port.cmd_tbl, 0, sizeof(struct ahci_cmd_tbl));
-
-    /* Таблицы программируются при остановленном порте. */
-    volatile uint8_t *p = g_port.regs;
-    ahci_port_stop(p);
-    mmio_wr(p, PORT_CLB,  (uint32_t)(uintptr_t)g_port.cmd_list);
-    mmio_wr(p, PORT_CLBU, 0);
-    mmio_wr(p, PORT_FB,   (uint32_t)(uintptr_t)g_port.fis_area);
-    mmio_wr(p, PORT_FBU,  0);
-
-    g_port.cmd_list[0].ctba  = (uint32_t)(uintptr_t)g_port.cmd_tbl;
-    g_port.cmd_list[0].ctbau = 0;
-
-    if (ahci_port_start(p) != 0) {
-        print_string_color("port start failed\n", COLOR_YELLOW, COLOR_BLACK);
-        return -1;
-    }
-
-    if (ahci_identify(&g_port) != 0) {
-        print_string_color("IDENTIFY failed\n", COLOR_YELLOW, COLOR_BLACK);
-        return -1;
-    }
-    return 0;
+    ahci_log("ports mask", pi);
+    for (uint8_t i = 0; i < 32 && g_disks < AHCI_MAX_DISKS; i++)
+        if (pi & (1u << i)) ahci_setup(i);
 }
 
 struct block_device *ahci_init(void) {
     pci_device_t dev;
 
     print_string("AHCI: probing SATA controllers...\n");
-
-    /*
-     * Контроллеров AHCI может быть несколько (в QEMU q35 — встроенный
-     * ICH9 и добавленный через -device). Берём первый, на котором есть
-     * ATA-диск; пустые пропускаем.
-     */
-    for (int idx = 0; ; idx++) {
-        if (ahci_find_controller(&dev, idx) != 0) {
-            if (idx == 0) {
-                print_string_color("AHCI: no SATA controller\n",
-                                   COLOR_YELLOW, COLOR_BLACK);
-            }
-            return (struct block_device *)0;
-        }
-        if (ahci_bring_up(&dev) == 0) {
-            break;
-        }
-    }
-
-    g_ahci_sda.sector_count = g_port.sectors;
-    g_ahci_sda.read  = ahci_read_sectors;
-    g_ahci_sda.write = ahci_write_sectors;
-
-    if (block_register(&g_ahci_sda) != 0) {
-        print_string_color("register failed\n", COLOR_YELLOW, COLOR_BLACK);
-        return (struct block_device *)0;
-    }
-
-    print_string("  - sda: ");
-    print_dec((int)(g_port.sectors / 2048));
-    print_string(" MiB (");
-    print_dec((int)g_port.sectors);
-    print_string(" sectors)\n");
-
-    return &g_ahci_sda;
+    g_disks = 0;
+    g_booting = 1;
+    int idx = 0;
+    for (; ahci_find_controller(&dev, idx) == 0; idx++)
+        ahci_bring_up(&dev);
+    if (!idx)
+        print_string_color("AHCI: no SATA controller (BIOS SATA mode not AHCI?)\n",
+                           COLOR_YELLOW, COLOR_BLACK);
+    gfx_flush();
+    g_booting = 0;
+    return g_disks ? &g_ports[0].bd : (struct block_device *)0;
 }

@@ -6,9 +6,14 @@
 
 int  gfx_init(uint32_t magic, uint32_t mbi_addr); /* 1 — графика есть */
 void gfx_start(void);                             /* мышь + задача отрисовки */
+void gfx_flush(void);                             /* отрисовать кадр сейчас */
 
 /* Движение мыши в экранных координатах (dy вниз). */
-void gfx_mouse_move(int dx, int dy, int btn);
+void gfx_mouse_move(int dx, int dy, int btn, int wheel);
+
+/* Полноэкранный tty (Ctrl+Alt+F2) и возврат в графику (Ctrl+Alt+F1). */
+void gfx_set_tty(int on);
+int  gfx_is_tty(void);
 
 /* Для дисплей-сервера (через системные вызовы). */
 int  gfx_claim(void);

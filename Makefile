@@ -76,6 +76,11 @@ endif
 # Программы userspace для ISO (модули Multiboot; имя модуля — имя файла без .elf).
 USERSPACE ?=
 
+# Доп. Multiboot-модули для ISO: пары "<файл>:<имя-модуля>". Файл копируется
+# в /boot образа и объявляется в grub.cfg как `module /boot/<файл> <имя>`.
+# Пример (корневая ФС с флешки): BOOT_MODULES=/path/disk.img:disk
+BOOT_MODULES ?=
+
 # Общие пути включения для исходников ядра (относительно корня проекта).
 KINCLUDES := -Iinclude -Isrc/kernel -Isrc/kernel/net \
              -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port \
@@ -88,7 +93,7 @@ LDFLAGS := -m $(LDFORMAT) -T $(LINKER)
 # GRUB_DIR — каталог BIOS-модулей GRUB (boot_hybrid.img, cdboot.img, *.mod).
 GRUB_DIR ?= /usr/lib64/grub/i386-pc
 GRUB_MODULES := biosdisk iso9660 part_msdos part_gpt search search_label \
-                configfile normal multiboot echo test ls cat all_video reboot halt
+                configfile normal multiboot echo test ls cat vbe reboot halt
 ISO := acronium-$(ARCH).iso
 
 # Устройства QEMU: e1000 в пользовательской сети (DHCP-сервер slirp) и
@@ -112,6 +117,7 @@ C_SOURCES = $(wildcard src/kernel/*.c) \
             $(wildcard src/kernel/module/*.c) \
             $(wildcard src/kernel/block/*.c) \
             $(wildcard src/kernel/fs/*.c) \
+            $(wildcard src/kernel/fs/fatfs/*.c) \
             $(wildcard src/kernel/sched/*.c) \
             $(wildcard src/kernel/net/*.c) \
             $(wildcard src/kernel/net/wifi/*.c) \
@@ -162,6 +168,9 @@ iso: $(KERNEL)
 	@printf 'set timeout=0\nmenuentry "libreacronium $(ARCH)" {\n    multiboot /boot/%s\n    boot\n}\n' "$(KERNEL)" > $(BUILDDIR)/iso/boot/grub/grub.cfg
 	@for f in $(USERSPACE); do n=$$(basename $$f .elf); cp $$f $(BUILDDIR)/iso/boot/; \
 	    sed -i "s|^    boot$$|    module /boot/$$n.elf $$n\n    boot|" $(BUILDDIR)/iso/boot/grub/grub.cfg; done
+	@for m in $(BOOT_MODULES); do f=$${m%%:*}; n=$${m##*:}; b=$$(basename $$f); \
+	    cp $$f $(BUILDDIR)/iso/boot/$$b; \
+	    sed -i "s|^    boot$$|    module /boot/$$b $$n\n    boot|" $(BUILDDIR)/iso/boot/grub/grub.cfg; done
 	@cp $(GRUB_DIR)/*.mod $(GRUB_DIR)/*.lst $(BUILDDIR)/iso/boot/grub/ 2>/dev/null || true
 	@grub-mkimage -O i386-pc -p /boot/grub -o $(BUILDDIR)/core.img $(GRUB_MODULES)
 	@cat $(GRUB_DIR)/cdboot.img $(BUILDDIR)/core.img > $(BUILDDIR)/iso/boot/grub/eltorito.img

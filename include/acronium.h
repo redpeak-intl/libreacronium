@@ -40,6 +40,7 @@ enum {
 #define AC_ENOTEMPTY -7
 #define AC_EINVAL   -8
 #define AC_EBIG     -9     /* файл не помещается в буфер */
+#define AC_EROFS    -10    /* носитель только для чтения */
 #define AC_KEY_UP    1
 #define AC_KEY_DOWN  2
 #define AC_KEY_LEFT  3
@@ -47,8 +48,9 @@ enum {
 #define AC_MSG_GONE 1     /* от ядра серверу: процесс from завершился */
 
 struct ac_fb    { int width, height; };
-struct ac_input { int x, y, buttons; };
-struct ac_dirent { unsigned size; int is_dir; char name[64]; };
+/* buttons: 1 левая, 2 правая, 4 средняя; wheel: >0 — прокрутка вниз. */
+struct ac_input { int x, y, buttons, wheel; };
+struct ac_dirent { unsigned size; int is_dir; char name[256]; };
 struct ac_msg   { int type, from, arg[5]; char text[40]; };
 
 /* Сведения о системе для приложений (SYS_SYSINFO). */

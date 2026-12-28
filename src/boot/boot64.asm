@@ -39,7 +39,7 @@ section .text
         dd _kernel_end             ; bss_end_addr  — конец секции BSS
         dd start                   ; entry_addr    — точка входа (32-бит)
 %ifdef GFX
-        dd 0, 800, 600, 32
+        dd 0, 0, 0, 32            ; 0x0 = выбрать по EDID монитора
 %endif
 
 global start

@@ -65,6 +65,13 @@ struct block_device *block_at(int index);
 void block_scan_partitions(struct block_device *raw);
 
 /**
+ * @brief Зарегистрировать RAM-диск поверх готового образа (например,
+ *        Multiboot-модуля disk.img — корневой ФС при загрузке с USB).
+ * @return устройство или NULL при ошибке.
+ */
+struct block_device *ramdisk_init(const char *name, const void *data, uint32_t size);
+
+/**
  * @brief Прочитать/записать сектора через устройство.
  * @return 0 при успехе, -1 при выходе за границы устройства.
  */

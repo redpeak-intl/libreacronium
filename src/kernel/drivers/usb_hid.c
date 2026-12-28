@@ -40,9 +40,13 @@
 struct td { volatile uint32_t link, status, token, buffer; } __attribute__((aligned(16)));
 struct qh { volatile uint32_t head, element; } __attribute__((aligned(16)));
 
+/* Где в отчёте мыши лежат поля (биты), из дескриптора отчёта. */
+struct mouse_map { int id, buttons, nbuttons, x, y, wheel, xs, ys, ws; };
+
 struct hid {
     int used, hc, port, addr, ep, ls, proto, toggle, len;
-    uint8_t report[8], prev[8];
+    uint8_t report[16], prev[8];
+    struct mouse_map map;
 };
 
 struct msc {
@@ -54,6 +58,16 @@ struct msc {
     uint32_t tag;
     uint32_t sectors;
 };
+
+/* Краткая карточка устройства для команды shell `usb`. */
+#define MAX_USBDEV 16
+struct usbdev_info {
+    int used, hc, port, addr, low;
+    uint16_t vid, pid;
+    uint8_t cls;              /* bDeviceClass */
+    const char *kind;         /* keyboard/mouse/storage/vendor/? */
+};
+static struct usbdev_info usbdevs[MAX_USBDEV];
 
 static uint16_t io[MAX_HC];
 static int hc_count, next_addr[MAX_HC];
@@ -511,8 +525,130 @@ static void msc_detach(int hc, int port) {
 }
 
 /* ---------------------------------------------------------------- */
+/* Реестр устройств (для команды shell `usb`)                        */
+/* ---------------------------------------------------------------- */
+
+static void dev_record(int hc, int port, int addr, int low,
+                       uint16_t vid, uint16_t pid, uint8_t cls, const char *kind) {
+    int slot = -1, free_slot = -1;
+    for (int i = 0; i < MAX_USBDEV; i++) {
+        if (usbdevs[i].used && usbdevs[i].hc == hc && usbdevs[i].port == port) { slot = i; break; }
+        if (!usbdevs[i].used && free_slot < 0) free_slot = i;
+    }
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) return;
+    usbdevs[slot].used = 1;
+    usbdevs[slot].hc = hc; usbdevs[slot].port = port; usbdevs[slot].addr = addr;
+    usbdevs[slot].low = low;
+    usbdevs[slot].vid = vid; usbdevs[slot].pid = pid;
+    usbdevs[slot].cls = cls; usbdevs[slot].kind = kind;
+}
+
+static void dev_detach(int hc, int port) {
+    for (int i = 0; i < MAX_USBDEV; i++)
+        if (usbdevs[i].used && usbdevs[i].hc == hc && usbdevs[i].port == port)
+            usbdevs[i].used = 0;
+}
+
+/* Печать устройства по индексу (0 — вернуть 1, если что-то напечатали). */
+static int dev_print(int i) {
+    struct usbdev_info *d = &usbdevs[i];
+    static const char hexd[] = "0123456789abcdef";
+    char s[6];
+    if (!d->used) return 0;
+
+    print_string("  hc"); print_dec(d->hc);
+    print_string(" port"); print_dec(d->port);
+    print_string(" addr"); print_dec(d->addr);
+    print_string(d->low ? " low " : " full ");
+    print_string(d->kind);
+
+    /* vid:pid и class в hex */
+    print_string(" id=");
+    s[0] = hexd[(d->vid >> 12) & 0xF]; s[1] = hexd[(d->vid >> 8) & 0xF];
+    s[2] = hexd[(d->vid >> 4) & 0xF];  s[3] = hexd[d->vid & 0xF]; s[4] = 0; print_string(s);
+    print_string(":");
+    s[0] = hexd[(d->pid >> 12) & 0xF]; s[1] = hexd[(d->pid >> 8) & 0xF];
+    s[2] = hexd[(d->pid >> 4) & 0xF];  s[3] = hexd[d->pid & 0xF]; s[4] = 0; print_string(s);
+    print_string(" class=");
+    s[0] = hexd[d->cls >> 4]; s[1] = hexd[d->cls & 0xF]; s[2] = 0; print_string(s);
+    print_string("\n");
+    return 1;
+}
+
+void usb_list_devices(void) {
+    print_string("USB: ");
+    print_dec(hc_count);
+    print_string(" UHCI controller(s)\n");
+    int n = 0;
+    for (int i = 0; i < MAX_USBDEV; i++)
+        n += dev_print(i);
+    if (!n) print_string("  (no devices attached)\n");
+}
+
+/* ---------------------------------------------------------------- */
 /* HID (boot protocol)                                               */
 /* ---------------------------------------------------------------- */
+
+/* Разбор дескриптора отчёта; 0 — нашли X и Y. */
+static int parse_mouse(const uint8_t *d, int len, struct mouse_map *m) {
+    int page = 0, size = 0, count = 0, id = 0, bit = 0, usage[8], n = 0;
+    *m = (struct mouse_map){ .buttons = -1, .x = -1, .y = -1, .wheel = -1 };
+    for (int p = 0; p < len; ) {
+        int tag = d[p] & 0xFC, sz = d[p] & 3;
+        if (sz == 3) sz = 4;
+        if (p + 1 + sz > len) break;
+        uint32_t v = 0;
+        for (int i = 0; i < sz; i++) v |= (uint32_t)d[p + 1 + i] << (8 * i);
+        p += 1 + sz;
+        if (tag == 0x04) page = v;
+        else if (tag == 0x74) size = v;
+        else if (tag == 0x94) count = v;
+        else if (tag == 0x84) { id = v; bit = 0; }
+        else if (tag == 0x08 && n < 8) usage[n++] = v;
+        else if (tag == 0x80) {                       /* Input */
+            if (size > 32 || count > 64) return -1;
+            if (!(v & 1) && page == 9 && size == 1 && m->buttons < 0) {
+                m->buttons = bit; m->nbuttons = count < 3 ? count : 3;
+            }
+            for (int i = 0; !(v & 1) && page == 1 && n && i < count; i++) {
+                int u = usage[i < n ? i : n - 1], at = bit + i * size;
+                if (u == 0x30 && m->x < 0) { m->x = at; m->xs = size; m->id = id; }
+                if (u == 0x31 && m->y < 0) { m->y = at; m->ys = size; }
+                if (u == 0x38 && m->wheel < 0) { m->wheel = at; m->ws = size; }
+            }
+            bit += size * count;
+            n = 0;
+        } else if (tag == 0x90 || tag == 0xB0 || tag == 0xA0 || tag == 0xC0) n = 0;
+    }
+    return m->x >= 0 && m->y >= 0 ? 0 : -1;
+}
+
+static int field(const uint8_t *r, int bytes, int at, int size) {
+    if (at < 0 || size < 1 || size > 24 || at + size > bytes * 8) return 0;
+    int v = 0;
+    for (int i = 0; i < size; i++) v |= ((r[(at + i) / 8] >> ((at + i) % 8)) & 1) << i;
+    if (size > 1 && (v & (1 << (size - 1)))) v -= 1 << size;
+    return v;
+}
+
+static void mouse_report(struct hid *h, int got) {
+    const struct mouse_map *m = &h->map;
+    const uint8_t *r = h->report;
+    if (m->x < 0) {                  /* boot protocol: колесо, если прислали */
+        if (got >= 3)
+            gfx_mouse_move((int8_t)r[1], (int8_t)r[2], r[0] & 7,
+                           got >= 4 ? -(int8_t)r[3] : 0);
+        return;
+    }
+    if (m->id) { if (got < 1 || r[0] != m->id) return; r++; got--; }
+    int btn = 0;
+    for (int i = 0; i < m->nbuttons; i++)
+        if (m->buttons + i < got * 8)
+            btn |= ((r[(m->buttons + i) / 8] >> ((m->buttons + i) % 8)) & 1) << i;
+    gfx_mouse_move(field(r, got, m->x, m->xs), field(r, got, m->y, m->ys),
+                   btn, -field(r, got, m->wheel, m->ws));
+}
 
 static void arm(int i) {
     struct hid *h = &hids[i];
@@ -527,15 +663,21 @@ static int enumerate(int hc, int port, int ls) {
     int addr = next_addr[hc]++ % 127 + 1;
     if (control(hc, 0, ls, mps, 0x00, 5, addr, 0, 0, 0)) return -1;
     usb_delay_ms(10);
+    if (control(hc, addr, ls, mps, 0x80, 6, 0x0100, 0, desc, 18)) return -1;
+    int dev_cls = desc[4];
+    uint16_t vid = (uint16_t)(desc[8] | (desc[9] << 8));
+    uint16_t pid = (uint16_t)(desc[10] | (desc[11] << 8));
     if (control(hc, addr, ls, mps, 0x80, 6, 0x0200, 0, desc, 9)) return -1;
     int total = desc[2] | (desc[3] << 8), config = desc[5];
     if (total > (int)sizeof(desc)) total = sizeof(desc);
     if (control(hc, addr, ls, mps, 0x80, 6, 0x0200, 0, desc, total)) return -1;
     if (control(hc, addr, ls, mps, 0x00, 9, config, 0, 0, 0)) return -1;
 
-    int hid_proto = 0, hid_iface = 0;
+    int hid_proto = 0, hid_iface = 0, rd_len = 0;
     int iface_class = -1, iface_sub = -1, iface_proto = -1;
     int bulk_in = 0, bulk_out = 0, mps_in = 0, mps_out = 0, msc_iface = 0;
+    const char *kind = "?";
+    int saw_vendor = 0;
 
     for (int p = 0; p + 1 < total && desc[p] >= 2 && p + desc[p] <= total; p += desc[p]) {
         const uint8_t *d = &desc[p];
@@ -547,6 +689,9 @@ static int enumerate(int hc, int port, int ls) {
             hid_proto = (iface_class == 3 && iface_sub == 1) ? iface_proto : 0;
             if (iface_class == 8 && iface_sub == 6 && iface_proto == 0x50)
                 msc_iface = d[2];
+            if (iface_class == 0xFF) saw_vendor = 1;
+        } else if (d[1] == 0x21 && d[0] >= 9) {    /* HID */
+            rd_len = d[7] | (d[8] << 8);
         } else if (d[1] == 5 && d[0] >= 7) {       /* endpoint */
             int epaddr = d[2];
             int attr = d[3] & 3;
@@ -555,13 +700,23 @@ static int enumerate(int hc, int port, int ls) {
                 int i = 0;
                 while (i < MAX_HID && hids[i].used) i++;
                 if (i == MAX_HID) continue;
-                control(hc, addr, ls, mps, 0x21, 0x0B, 0, (uint16_t)hid_iface, 0, 0); /* boot protocol */
+                struct mouse_map map = { .x = -1 };
+                static uint8_t rd[256];
+                if (0 && hid_proto == 2 && rd_len > 0 && rd_len <= (int)sizeof(rd) &&
+                    !control(hc, addr, ls, mps, 0x81, 6, 0x2200, (uint16_t)hid_iface, rd, rd_len) &&
+                    !parse_mouse(rd, rd_len, &map))
+                    control(hc, addr, ls, mps, 0x21, 0x0B, 1, (uint16_t)hid_iface, 0, 0); /* report */
+                else {
+                    map.x = -1;
+                    control(hc, addr, ls, mps, 0x21, 0x0B, 0, (uint16_t)hid_iface, 0, 0); /* boot */
+                }
                 control(hc, addr, ls, mps, 0x21, 0x0A, 0, (uint16_t)hid_iface, 0, 0); /* idle = 0 */
                 struct hid *h = &hids[i];
                 *h = (struct hid){ .used = 1, .hc = hc, .port = port, .addr = addr,
                                    .ep = epaddr & 15, .ls = ls, .proto = hid_proto,
-                                   .len = d[4] < 8 ? d[4] : 8 };
+                                   .len = d[4] < 8 ? d[4] : 8, .map = map };
                 arm(i);
+                kind = (hid_proto == 1) ? "keyboard" : "mouse";
                 serial_write(hid_proto == 1 ? "usb: keyboard\n" : "usb: mouse\n");
                 hid_proto = 0;
             } else if (iface_class == 8 && iface_sub == 6 && iface_proto == 0x50 && attr == 2) {
@@ -570,6 +725,9 @@ static int enumerate(int hc, int port, int ls) {
             }
         }
     }
+    if (bulk_in && bulk_out) kind = "storage";
+    if (kind[0] == '?' && saw_vendor) kind = "vendor";
+    dev_record(hc, port, addr, ls, vid, pid, (uint8_t)dev_cls, kind);
     if (bulk_in && bulk_out)
         return msc_attach(hc, port, addr, ls, mps, msc_iface,
                           bulk_in, mps_in, bulk_out, mps_out);
@@ -587,6 +745,7 @@ static void check_port(int hc, int port, int first) {
             hids[i].used = 0;
         }
     msc_detach(hc, port);
+    dev_detach(hc, port);
     outw_(reg, 0x0A);                           /* сбросить флаги изменений */
     if (!(s & 0x01)) return;
 
@@ -624,6 +783,9 @@ static void keyboard_report(struct hid *h) {
     const uint8_t *r = h->report;
     if (r[2] == 1) return;                      /* слишком много клавиш */
     uint8_t changed = r[0] ^ h->prev[0];
+    if (changed & 0x01) key(r[0] & 0x01 ? 0x1D : 0x9D, 0);   /* Ctrl */
+    if (changed & 0x10) key(r[0] & 0x10 ? 0x1D : 0x9D, 1);
+    if (changed & 0x04) key(r[0] & 0x04 ? 0x38 : 0xB8, 0);   /* левый Alt */
     if (changed & 0x02) key(r[0] & 0x02 ? 0x2A : 0xAA, 0);
     if (changed & 0x20) key(r[0] & 0x20 ? 0x36 : 0xB6, 0);
     if (changed & r[0] & 0x40) key(0x38, 1);    /* правый Alt — раскладка */
@@ -633,6 +795,7 @@ static void keyboard_report(struct hid *h) {
         for (int j = 2; j < 8; j++) held |= h->prev[j] == u;
         if (!u || held) continue;
         if (u >= 4 && u <= 0x39) key(scancode[u - 4], 0);
+        else if (u == 0x3A || u == 0x3B) key(0x3B + u - 0x3A, 0); /* F1, F2 */
         else if (u == 0x52) key(0x48, 1);       /* вверх */
         else if (u == 0x51) key(0x50, 1);       /* вниз */
     }
@@ -647,9 +810,7 @@ static void poll(void) {
         int got = (st + 1) & 0x7FF;
         if (!(st & TD_ERRORS)) {
             if (h->proto == 1 && got >= 8) keyboard_report(h);
-            if (h->proto == 2 && got >= 3)
-                gfx_mouse_move((int8_t)h->report[1], (int8_t)h->report[2],
-                               h->report[0] & 7);
+            if (h->proto == 2) mouse_report(h, got);
             h->toggle ^= 1;
         }
         if (st & (1u << 22)) { h->used = 0; continue; } /* STALL/отключено */

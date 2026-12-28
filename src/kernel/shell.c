@@ -17,6 +17,8 @@
 #include "proc/proc.h"
 #include "net/net.h"
 #include "net/wifi/wpa.h"
+#include "drivers/usb_hid.h"
+#include "block/block.h"
 
 /* kernel_panic определён в kernel.c */
 void kernel_panic(const char* msg);
@@ -157,6 +159,7 @@ static const char *shell_command_names[] = {
     "lspci", "dmesg", "lsmod", "modinfo", "insmod", "modprobe", "rmmod",
     "ls", "cd", "pwd", "cat", "hexdump", "mkdir", "rm", "cp", "mv",
     "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp", "wpa",
+    "usb", "blocks",
     "sched", "run", "reboot", "panic",
     (const char *)0
 };
@@ -480,7 +483,11 @@ void shell_execute(const char *cmd) {
     } else if (str_eq(cmd, "wpa")) {
         console_println("WPA2-PSK: PMK/PTK/EAPOL/CCMP + mini-supplicant");
         console_println(wpa_selftest() == 0 ? "wpa: self-test OK" : "wpa: self-test FAILED");
-        console_println("wifi: RTL8811CU driver (EHCI/USB2) is not implemented yet");
+        console_println("wifi: RTL8811CU driver is not implemented yet");
+    } else if (str_eq(cmd, "usb")) {
+        usb_list_devices();
+    } else if (str_eq(cmd, "blocks")) {
+        block_dump_info();
     } else if (str_eq(cmd, "ifconfig")) {
         net_ifconfig();
     } else if (str_eq(cmd, "netstat")) {

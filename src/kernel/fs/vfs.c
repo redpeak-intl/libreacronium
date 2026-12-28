@@ -4,6 +4,7 @@
  */
 
 #include "vfs.h"
+#include "exfat.h"
 #include "../memory/memory.h"
 #include "../video/video.h"
 #include "../sched/sched.h"
@@ -196,8 +197,20 @@ static int resolve_abs(struct vfs_fs *fs, const char *path, struct vfs_node *out
     return VFS_OK;
 }
 
+/* Путь внутри тома exFAT, смонтированного в /mnt, или 0. */
+static const char *mnt_path(const char *path, char *abs) {
+    if (!exfat_mounted()) return 0;
+    make_absolute(path, abs);
+    if (abs[0] != '/' || abs[1] != 'm' || abs[2] != 'n' || abs[3] != 't') return 0;
+    if (abs[4] && abs[4] != '/') return 0;
+    return abs[4] ? abs + 5 : abs + 4;
+}
+
 int vfs_resolve(const char *path, struct vfs_node *out) {
     VFS_GUARD;
+    char ext[VFS_PATH_MAX];
+    const char *sub = mnt_path(path, ext);
+    if (sub) return exfat_stat(sub, out);
     if (!g_root_fs) return VFS_ENOENT;
     char abs[VFS_PATH_MAX];
     make_absolute(path, abs);
@@ -244,6 +257,9 @@ static int split_parent(const char *path, struct vfs_node *dir_out,
 
 int vfs_readdir(const char *path, uint32_t index, struct vfs_node *out) {
     VFS_GUARD;
+    char ext[VFS_PATH_MAX];
+    const char *sub = mnt_path(path, ext);
+    if (sub) return exfat_readdir(sub, index, out);
     struct vfs_node dir;
     int r = vfs_resolve(path, &dir);
     if (r != VFS_OK) return r;
@@ -266,6 +282,16 @@ int vfs_list(const char *path) {
     int r = vfs_resolve(path && path[0] ? path : ".", &dir);
     if (r != VFS_OK) return r;
     if (!dir.is_dir) return VFS_ENOTDIR;
+    char ext[VFS_PATH_MAX];
+    if (mnt_path(path && path[0] ? path : ".", ext)) {
+        struct vfs_node n;
+        for (uint32_t i = 0; (r = vfs_readdir(ext, i, &n)) == 1; i++) {
+            print_string(n.is_dir ? "[DIR]  " : "       ");
+            print_string(n.name);
+            print_string("\n");
+        }
+        return r;
+    }
 
     struct vfs_node e;
     uint32_t i = 0;
@@ -306,6 +332,17 @@ int vfs_read_file(const char *path, void **out_buf, uint32_t *out_len) {
         *out_len = 0;
         return VFS_OK;
     }
+    char ext[VFS_PATH_MAX];
+    const char *sub = mnt_path(path, ext);
+    if (sub) {
+        uint8_t *data = (uint8_t *)kmalloc(node.size + 1);
+        if (!data) return VFS_ENOSPC;
+        r = exfat_read(sub, data, node.size, out_len);
+        if (r != VFS_OK) { kfree(data); return r; }
+        data[*out_len] = '\0';
+        *out_buf = data;
+        return VFS_OK;
+    }
 
     uint8_t *buf = (uint8_t *)kmalloc(node.size + 1);
     if (!buf) return VFS_ENOSPC;
@@ -323,6 +360,8 @@ int vfs_read_file(const char *path, void **out_buf, uint32_t *out_len) {
 
 int vfs_write_file(const char *path, const void *buf, uint32_t len, int create) {
     VFS_GUARD;
+    char ext[VFS_PATH_MAX];
+    if (mnt_path(path, ext)) return VFS_EROFS;
     if (!g_root_fs) return VFS_ENOENT;
 
     struct vfs_node node;
@@ -351,6 +390,8 @@ int vfs_write_file(const char *path, const void *buf, uint32_t len, int create) 
 
 int vfs_mkdir(const char *path) {
     VFS_GUARD;
+    char ext[VFS_PATH_MAX];
+    if (mnt_path(path, ext)) return VFS_EROFS;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node dir;
     char leaf[VFS_NAME_MAX];
@@ -364,6 +405,8 @@ int vfs_mkdir(const char *path) {
 
 int vfs_unlink(const char *path) {
     VFS_GUARD;
+    char ext[VFS_PATH_MAX];
+    if (mnt_path(path, ext)) return VFS_EROFS;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node node;
     int r = vfs_resolve(path, &node);
@@ -430,6 +473,7 @@ const char *vfs_strerror(int err) {
         case VFS_EISDIR:    return "is a directory";
         case VFS_ENOTEMPTY: return "directory not empty";
         case VFS_EINVAL:    return "invalid argument";
+        case VFS_EROFS:     return "read-only file system";
         default:            return "unknown error";
     }
 }

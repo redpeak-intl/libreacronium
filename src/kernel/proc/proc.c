@@ -29,6 +29,19 @@ uint32_t proc_scan_modules(uint32_t magic, uint32_t mbi_addr, uint32_t end) {
     return end;
 }
 
+const void *proc_module(const char *name, uint32_t *size) {
+    for (int i = 0; i < module_count; i++) {
+        const char *a = modules[i].name;
+        const char *b = name;
+        while (*a && *a == *b) { a++; b++; }
+        if (*a == '\0' && *b == '\0') {
+            if (size) *size = modules[i].size;
+            return modules[i].data;
+        }
+    }
+    return 0;
+}
+
 #ifdef __x86_64__
 #include "acronium.h"
 #include "../idt/idt.h"
@@ -41,12 +54,12 @@ uint32_t proc_scan_modules(uint32_t magic, uint32_t mbi_addr, uint32_t end) {
 
 #define PROCS       12
 #define USER_BASE   0x8000000000ULL
-#define IMG_MAX     (16u << 20)
+#define IMG_MAX     (24u << 20)
 #define STACK_PAGES 16
-#define STACK_BASE  (USER_BASE + 0x1000000)
+#define STACK_BASE  (USER_BASE + 0x4000000)
 #define PAGE        4096
 #define US          7ULL            /* present | rw | user */
-#define POOL_PAGES  8192            /* 32 МиБ на все процессы */
+#define POOL_PAGES  12288           /* 48 МиБ на все процессы */
 #define QUEUE       64
 
 struct tss {
@@ -158,6 +171,8 @@ static int load_elf(struct proc *p, int slot, uint64_t *pml4, const struct modul
             map_page(slot, pml4, va)[va & (PAGE - 1)] = m->data[s->offset + k];
         }
     }
+    /* Неканонический RIP на Intel даёт #GP в iretq, то есть уже в ядре. */
+    if (h->entry < USER_BASE || h->entry - USER_BASE >= top) return -1;
     p->img_size = top;
     p->entry = h->entry;
     return 0;
@@ -182,6 +197,8 @@ void proc_init(void) {
     idt_set_gate(0x80, (unsigned long)syscall_entry);
     IDT[0x80].type_attr = 0xEE;       /* DPL=3 */
 }
+
+static int same(const char *a, const char *b);
 
 static struct proc *current(void) {
     task_t *t = sched_current();
@@ -248,7 +265,7 @@ static int64_t fs_call(struct proc *p, uint64_t nr, uint64_t a, uint64_t b, uint
         if (r != 1) return r;
         struct ac_dirent *d = (struct ac_dirent *)c;
         int i = 0;
-        for (; i < 63 && n.name[i]; i++) d->name[i] = n.name[i];
+        for (; i < 255 && n.name[i]; i++) d->name[i] = n.name[i];
         d->name[i] = 0;
         d->size = n.size;
         d->is_dir = n.is_dir;
@@ -305,7 +322,7 @@ void syscall_handler(struct regs *r) {
         break;
     }
     case SYS_SERVER_REGISTER:
-        if (!server && p->name[0] == 'z' && p->name[1] == 's' && gfx_claim()) {
+        if (!server && same(p->name, "zserver") && gfx_claim()) {
             server = p;
             ret = 0;
         }

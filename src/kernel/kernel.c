@@ -17,6 +17,7 @@
  #include "block/ahci.h"
  #include "fs/vfs.h"
  #include "fs/fat32.h"
+#include "fs/exfat.h"
  #include "sched/sched.h"
  #include "net/net.h"
 #include "net/wifi/wpa.h"
@@ -33,6 +34,32 @@
  extern uint32_t _kernel_start;
  extern uint32_t _kernel_end;
  
+ /* Том с меткой ACRONIUM (так его создаёт дистрибутив)? */
+ static int is_acronium_volume(struct block_device *d) {
+     static uint8_t sector[512];
+     if (block_read(d, 0, sector, 1)) return 0;
+     for (int i = 0; i < 8; i++)
+         if (sector[71 + i] != (uint8_t)"ACRONIUM"[i]) return 0;
+     return 1;
+ }
+
+ /* Порядок: настоящий диск ACRONIUM, затем RAM-диск, затем любой FAT32.
+    Так чужой раздел (например, EFI) не перехватывает корень. */
+ static struct vfs_fs *mount_root(struct block_device *ramdev) {
+     struct vfs_fs *fs = 0;
+     for (int i = 0; !fs && i < block_count(); i++)
+         if (block_at(i) != ramdev && is_acronium_volume(block_at(i)))
+             fs = fat32_mount(block_at(i));
+     if (!fs && ramdev) {
+         fs = fat32_mount(ramdev);
+         if (fs) print_string("rootfs: RAM disk, changes will be lost on reboot\n");
+     }
+     for (int i = 0; !fs && i < block_count(); i++)
+         if (block_at(i) != ramdev)
+             fs = fat32_mount(block_at(i));
+     return fs;
+ }
+
  /**
   * @brief Точка входа в ядро операционной системы
   */
@@ -78,39 +105,53 @@
      print_string_color(kernel_ver, COLOR_WHITE, COLOR_BLACK);
      // Информация о копирайте
      print_string(kernel_msg);
+     if (gfx) gfx_flush();   /* показать баннер сразу, не дожидаясь планировщика */
 
      /* Инициализация подсистемы загружаемых модулей */
      module_subsystem_init();
 
-     /* Блочный слой и файловые системы.
-        AHCI (SATA) пробуем первым: если найден sda, он становится корневым
-        диском; ATA PIO (hda) остаётся для эмуляции legacy IDE. */
+     /* Блочный слой и файловые системы. */
      block_init();
-     struct block_device *rootdev = ahci_init();
-     if (!rootdev) {
-         rootdev = ata_init();
-     }
+     /* disk.img, переданный GRUB модулем (загрузка через Ventoy), — запасной
+        корень: записи в RAM-диск пропадают после перезагрузки. */
+     uint32_t rd_size = 0;
+     const void *rd_img = proc_module("disk", &rd_size);
+     struct block_device *ramdev = ramdisk_init("ram0", rd_img, rd_size);
+     ahci_init();
+     ata_init();
+     if (gfx) gfx_flush();   /* показать результат диска до долгого USB */
      /* USB Mass Storage: флешка может быть единственным накопителем. */
      usb_init();
      /* Разделы MBR/GPT: флешки и диски обычно размечены таблицей разделов. */
      {
          int raw_count = block_count();
          for (int i = 0; i < raw_count; i++)
-             block_scan_partitions(block_at(i));
+             if (block_at(i) != ramdev)
+                 block_scan_partitions(block_at(i));
      }
      vfs_init();
-     struct vfs_fs *rootfs = rootdev ? fat32_mount(rootdev) : 0;
-     if (!rootfs) {
-         for (int i = 0; i < block_count(); i++) {
-             struct block_device *d = block_at(i);
-             if (!d || d == rootdev) continue;
-             rootfs = fat32_mount(d);
-             if (rootfs) break;
-         }
-     }
+     struct vfs_fs *rootfs = mount_root(ramdev);
      if (rootfs) {
          vfs_mount("/", rootfs);
+         print_string("rootfs: mounted\n");
+     } else {
+         print_string("rootfs: not found\n");
      }
+     /* Первый найденный exFAT (только чтение) — в /mnt. */
+     for (int i = 0; i < block_count(); i++) {
+         if (block_at(i) == ramdev) continue;
+         print_string("exFAT: checking ");
+         print_string(block_at(i)->name);
+         print_string("\n");
+         if (gfx) gfx_flush();
+         if (exfat_mount(block_at(i))) {
+             print_string("exFAT: ");
+             print_string(block_at(i)->name);
+             print_string(" mounted read-only at /mnt\n");
+             break;
+         }
+     }
+     if (gfx) gfx_flush();
 
  
      /* Запуск тестов менеджера памяти */
@@ -128,6 +169,7 @@
 
      /* Самопроверка мини-WPA2-PSK (PMK/PTK/EAPOL/CCMP). */
      wpa_selftest();
+     if (gfx) gfx_flush();
 
      /* Включаем вытесняющую многозадачность (стартуют tcpip_thread и netrx). */
      if (gfx) gfx_start();
