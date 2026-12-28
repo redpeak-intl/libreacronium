@@ -178,6 +178,8 @@ void keyboard_process_scancode(unsigned char keycode) {
             switch (keycode) {
             case 0x48: keyboard_push(KEY_UP);   break; /* стрелка вверх */
             case 0x50: keyboard_push(KEY_DOWN); break; /* стрелка вниз  */
+            case 0x4B: if (grab_on) keyboard_push(3); break; /* влево  */
+            case 0x4D: if (grab_on) keyboard_push(4); break; /* вправо */
             case 0x38: ru_layout = !ru_layout;  break; /* Right Alt — смена раскладки */
             default: break;
             }

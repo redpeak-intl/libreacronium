@@ -35,15 +35,17 @@ uint32_t proc_scan_modules(uint32_t magic, uint32_t mbi_addr, uint32_t end) {
 #include "../sched/sched.h"
 #include "../video/video.h"
 #include "../drivers/keyboard.h"
+#include "../fs/vfs.h"
+#include "../memory/memory.h"
 
-#define PROCS       8
+#define PROCS       12
 #define USER_BASE   0x8000000000ULL
-#define IMG_MAX     (8u << 20)
+#define IMG_MAX     (16u << 20)
 #define STACK_PAGES 16
 #define STACK_BASE  (USER_BASE + 0x1000000)
 #define PAGE        4096
 #define US          7ULL            /* present | rw | user */
-#define POOL_PAGES  6144            /* 24 МиБ на все процессы */
+#define POOL_PAGES  8192            /* 32 МиБ на все процессы */
 #define QUEUE       64
 
 struct tss {
@@ -55,6 +57,7 @@ struct tss {
 static struct proc {
     task_t *task;
     char name[16];
+    char arg[AC_PATH_MAX];
     int pid;
     uint64_t img_size, entry;
     struct ac_msg queue[QUEUE];
@@ -224,6 +227,59 @@ void proc_fault(const char *what) {
 
 struct regs { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax; };
 
+/* Строка из памяти процесса; -1, если адрес чужой или строка длиннее буфера. */
+static int user_string(struct proc *p, uint64_t a, char *out, int max) {
+    for (int i = 0; i < max && user_ok(p, a + i, 1); i++)
+        if (!(out[i] = *(const char *)(a + i))) return 0;
+    return -1;
+}
+
+static int spawn(const char *name, const char *arg);
+
+static int64_t fs_call(struct proc *p, uint64_t nr, uint64_t a, uint64_t b, uint64_t c) {
+    char path[AC_PATH_MAX];
+    if (user_string(p, a, path, sizeof(path)) || path[0] != '/') return AC_EINVAL;
+    switch (nr) {
+    case SYS_FS_READDIR: {
+        struct vfs_node n;
+        if (!user_ok(p, c, sizeof(struct ac_dirent))) return AC_EINVAL;
+        int r = vfs_readdir(path, (uint32_t)b, &n);
+        if (r != 1) return r;
+        struct ac_dirent *d = (struct ac_dirent *)c;
+        int i = 0;
+        for (; i < 63 && n.name[i]; i++) d->name[i] = n.name[i];
+        d->name[i] = 0;
+        d->size = n.size;
+        d->is_dir = n.is_dir;
+        return 1;
+    }
+    case SYS_FS_READ: {
+        struct vfs_node n;
+        int r = vfs_stat(path, &n);
+        if (r != VFS_OK) return r;
+        if (n.is_dir) return AC_EISDIR;
+        if (n.size > c) return AC_EBIG;
+        if (!user_ok(p, b, c)) return AC_EINVAL;
+        void *data = 0;
+        uint32_t len = 0;
+        r = vfs_read_file(path, &data, &len);
+        if (r != VFS_OK) return r;
+        if (len > c) len = c;
+        for (uint32_t i = 0; i < len; i++) ((char *)b)[i] = ((char *)data)[i];
+        if (data) kfree(data);
+        return len;
+    }
+    case SYS_FS_WRITE: {
+        if (c && !user_ok(p, b, c)) return AC_EINVAL;
+        int r = vfs_write_file(path, (const void *)b, (uint32_t)c, 1);
+        return r < 0 ? r : 0;
+    }
+    case SYS_FS_MKDIR:  return vfs_mkdir(path);
+    case SYS_FS_UNLINK: return vfs_unlink(path);
+    }
+    return AC_EINVAL;
+}
+
 void syscall_handler(struct regs *r) {
     struct proc *p = current();
     if (!p) return;
@@ -304,14 +360,22 @@ void syscall_handler(struct regs *r) {
         }
         break;
     case SYS_SPAWN: {
-        char name[16];
-        int i = 0;
-        for (; i < 15 && user_ok(p, a + i, 1) && *(const char *)(a + i); i++)
-            name[i] = *(const char *)(a + i);
-        name[i] = 0;
-        if (p == server) ret = proc_run(name);
+        char name[16], arg[AC_PATH_MAX] = "";
+        if (user_string(p, a, name, sizeof(name))) break;
+        if (b && user_string(p, b, arg, sizeof(arg))) break;
+        ret = spawn(name, arg);
         break;
     }
+    case SYS_GETARG:
+        if (user_ok(p, a, AC_PATH_MAX)) {
+            for (int i = 0; i < AC_PATH_MAX; i++) ((char *)a)[i] = p->arg[i];
+            ret = 0;
+        }
+        break;
+    case SYS_FS_READDIR: case SYS_FS_READ: case SYS_FS_WRITE:
+    case SYS_FS_MKDIR:   case SYS_FS_UNLINK:
+        ret = fs_call(p, r->rax, a, b, r->rdx);
+        break;
     case SYS_KEY_GRAB:
         if (p == server) { keyboard_grab(a != 0); ret = 0; }
         break;
@@ -335,16 +399,33 @@ static int same(const char *a, const char *b) {
     return *a == *b;
 }
 
-int proc_run(const char *name) {
+/* Программа — модуль Multiboot, а если такого нет — файл /bin/<имя>.elf. */
+static int spawn(const char *name, const char *arg) {
     const struct module_info *m = 0;
     for (int i = 0; i < module_count; i++)
         if (same(modules[i].name, name)) m = &modules[i];
-    if (!m || !kernel_cr3) return -1;
+    if (!kernel_cr3) return -1;
+
+    struct module_info file = { .data = 0 };
+    void *data = 0;
+    if (!m) {
+        char path[32] = "/bin/";
+        int n = 5;
+        for (int i = 0; name[i]; i++) {
+            if (name[i] == '/' || i >= 15) return -1;
+            path[n++] = name[i];
+        }
+        for (const char *e = ".elf"; *e; e++) path[n++] = *e;
+        path[n] = 0;
+        if (vfs_read_file(path, &data, &file.size) != VFS_OK || !data) return -1;
+        file.data = data;
+        m = &file;
+    }
 
     uint32_t flags = sched_irq_save();
     int i = 0;
     while (i < PROCS && procs[i].task && procs[i].task->state != TASK_DEAD) i++;
-    if (i == PROCS) { sched_irq_restore(flags); return -1; }
+    if (i == PROCS) { sched_irq_restore(flags); if (data) kfree(data); return -1; }
     struct proc *p = &procs[i];
     if (p->task) { sched_reap(p->task); p->task = 0; }
     pages_free(i);
@@ -359,14 +440,19 @@ int proc_run(const char *name) {
         for (; k < 15 && name[k]; k++) p->name[k] = name[k];
         p->name[k] = 0;
         p->head = p->tail = 0;
+        for (k = 0; k < AC_PATH_MAX - 1 && arg[k]; k++) p->arg[k] = arg[k];
+        for (; k < AC_PATH_MAX; k++) p->arg[k] = 0;
         p->pid = ++next_gen * PROCS + i + 1;
         p->task = sched_create(p->name, proc_start, p, 16384);
         if (p->task) p->task->cr3 = (uint64_t)pml4;
     }
     if (!ok || !p->task) pages_free(i);
     sched_irq_restore(flags);
+    if (data) kfree(data);
     return ok && p->task ? 0 : -1;
 }
+
+int proc_run(const char *name) { return spawn(name, ""); }
 #else
 void proc_init(void) {}
 int  proc_run(const char *name) { (void)name; return -1; }

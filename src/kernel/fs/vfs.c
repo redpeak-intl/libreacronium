@@ -6,6 +6,36 @@
 #include "vfs.h"
 #include "../memory/memory.h"
 #include "../video/video.h"
+#include "../sched/sched.h"
+
+/* ---- блокировка ----
+ * FAT32 не реентерабельна, а обращаются к ней и оболочка, и системные вызовы. */
+static task_t *lock_owner;
+static int lock_depth;
+
+static int vfs_lock(void) {
+    task_t *me = sched_current();
+    for (;;) {
+        uint32_t f = sched_irq_save();
+        if (!lock_depth || lock_owner == me) {
+            lock_owner = me;
+            lock_depth++;
+            sched_irq_restore(f);
+            return 1;
+        }
+        sched_irq_restore(f);
+        sched_sleep_ms(1);
+    }
+}
+
+static void vfs_unlock(int *unused) {
+    (void)unused;
+    uint32_t f = sched_irq_save();
+    lock_depth--;
+    sched_irq_restore(f);
+}
+
+#define VFS_GUARD int guard __attribute__((cleanup(vfs_unlock), unused)) = vfs_lock()
 
 /* ---- строковые утилиты (без stdlib) ---- */
 
@@ -167,6 +197,7 @@ static int resolve_abs(struct vfs_fs *fs, const char *path, struct vfs_node *out
 }
 
 int vfs_resolve(const char *path, struct vfs_node *out) {
+    VFS_GUARD;
     if (!g_root_fs) return VFS_ENOENT;
     char abs[VFS_PATH_MAX];
     make_absolute(path, abs);
@@ -211,7 +242,22 @@ static int split_parent(const char *path, struct vfs_node *dir_out,
 
 /* ---- операции уровня пользователя ---- */
 
+int vfs_readdir(const char *path, uint32_t index, struct vfs_node *out) {
+    VFS_GUARD;
+    struct vfs_node dir;
+    int r = vfs_resolve(path, &dir);
+    if (r != VFS_OK) return r;
+    if (!dir.is_dir) return VFS_ENOTDIR;
+    uint32_t seen = 0;
+    for (uint32_t i = 0; g_root_fs->ops->readdir(g_root_fs, dir.id, i, out) == VFS_OK; i++) {
+        if (s_eq(out->name, ".") || s_eq(out->name, "..")) continue;
+        if (seen++ == index) return 1;
+    }
+    return 0;
+}
+
 int vfs_list(const char *path) {
+    VFS_GUARD;
     if (!g_root_fs) {
         print_string("no filesystem mounted\n");
         return VFS_ENOENT;
@@ -248,6 +294,7 @@ int vfs_list(const char *path) {
 }
 
 int vfs_read_file(const char *path, void **out_buf, uint32_t *out_len) {
+    VFS_GUARD;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node node;
     int r = vfs_resolve(path, &node);
@@ -275,6 +322,7 @@ int vfs_read_file(const char *path, void **out_buf, uint32_t *out_len) {
 }
 
 int vfs_write_file(const char *path, const void *buf, uint32_t len, int create) {
+    VFS_GUARD;
     if (!g_root_fs) return VFS_ENOENT;
 
     struct vfs_node node;
@@ -302,6 +350,7 @@ int vfs_write_file(const char *path, const void *buf, uint32_t len, int create) 
 }
 
 int vfs_mkdir(const char *path) {
+    VFS_GUARD;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node dir;
     char leaf[VFS_NAME_MAX];
@@ -314,6 +363,7 @@ int vfs_mkdir(const char *path) {
 }
 
 int vfs_unlink(const char *path) {
+    VFS_GUARD;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node node;
     int r = vfs_resolve(path, &node);
@@ -323,6 +373,7 @@ int vfs_unlink(const char *path) {
 }
 
 int vfs_chdir(const char *path) {
+    VFS_GUARD;
     if (!g_root_fs) return VFS_ENOENT;
     char abs[VFS_PATH_MAX];
     make_absolute(path, abs);
