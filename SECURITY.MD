@@ -7,8 +7,12 @@
 | Версия                    | Статус поддержки          |
 | ------------------------- | ------------------ |
 | 04.12-experimental        | :x:                |
-| 09.12-stable              | :white_check_mark: |
-| 26.12.5-stable            | :white_check_mark: |
+| 09.12-stable              | :x:  |
+| 26.11.0-stable | :x: |
+| 26.11.1-stable | :white_check_mark: |
+| 26.12.0-stable | :white_check_mark: |
+| 26.12.5          | :warning:  |
+
 
 ## Сообщить об уязвимости
 
