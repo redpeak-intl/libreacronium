@@ -9,7 +9,7 @@
   <img width="800" style="border-radius:5px;" alt="screenshot" src="screenshots/09.12-stable.png">
 </h3>
 
-# LibreAcronium (codename speedster)
+# LibreAcronium (cn-speedster)
 
 **LibreAcronium** — экспериментальное ядро операционной системы для архитектуры x86
 (i686 и x86_64), написанное на C и ассемблере NASM. Проект создан для исследования
