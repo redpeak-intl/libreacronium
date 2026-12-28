@@ -6,6 +6,7 @@
  * задача gfx переносит его на экран.
  */
 #include "gfx.h"
+#include "i915.h"
 #include "font8x16.h"
 #include "../video/video.h"
 #include "../idt/idt.h"
@@ -24,6 +25,7 @@ struct mb_info {
 
 static uint8_t *fb;
 static uint32_t pitch, width, height;
+static const char *fb_driver = "VGA";
 static char text[80 * 25 * 2];
 
 static volatile int mx, my, buttons, dirty = 1;
@@ -35,6 +37,23 @@ static const uint32_t palette[16] = {
 
 int gfx_init(uint32_t magic, uint32_t mbi_addr) {
     const struct mb_info *mb = (const struct mb_info *)(uintptr_t)mbi_addr;
+    struct i915_fb igpu;
+
+    /* На реальном железе сперва пробуем нативный i915 (GMA X3100/GM965):
+       он берёт поверхность у активной трубы через окно GMADR/GTT. */
+    if (i915_probe(&igpu)) {
+        fb     = igpu.addr;
+        pitch  = igpu.pitch;
+        width  = igpu.width;
+        height = igpu.height;
+        mx = width / 2;
+        my = height / 2;
+        fb_driver = "i915";
+        VIDEO_MEMORY = text;
+        serial_write("gfx: i915 framebuffer OK\n");
+        return 1;
+    }
+
     if (magic != 0x2BADB002 || !(mb->flags & (1u << 12))) return 0;
     if (mb->fb_type != 1 || mb->fb_bpp != 32 || (mb->fb_addr >> 32)) return 0;
 
@@ -45,6 +64,7 @@ int gfx_init(uint32_t magic, uint32_t mbi_addr) {
     if (width < 640 || height < 400) return 0;
     mx = width / 2;
     my = height / 2;
+    fb_driver = "VBE";
     VIDEO_MEMORY = text;
     serial_write("gfx: framebuffer OK\n");
     return 1;
@@ -74,10 +94,19 @@ void gfx_release(void) { claimed = 0; dirty = 1; }
 
 void gfx_size(struct ac_fb *out) { out->width = width; out->height = height; }
 
+const char *gfx_driver(void) { return fb_driver; }
+
 void gfx_present(const uint32_t *pix) {
+    /* Кадр передаётся словами по 64 бита: вдвое меньше записей в TCG. */
     for (uint32_t y = 0; y < height; y++) {
-        volatile uint32_t *dst = (volatile uint32_t *)(fb + y * pitch);
-        for (uint32_t x = 0; x < width; x++) dst[x] = pix[y * width + x];
+        uint64_t *dst = (uint64_t *)(uintptr_t)(fb + y * pitch);
+        const uint32_t *src = pix + y * width;
+        uint32_t x = 0;
+        for (; x + 1 < width; x += 2) {
+            uint64_t v = (uint64_t)src[x] | ((uint64_t)src[x + 1] << 32);
+            *dst++ = v;
+        }
+        if (x < width) ((volatile uint32_t *)(uintptr_t)dst)[0] = src[x];
     }
 }
 

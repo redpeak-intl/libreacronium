@@ -14,6 +14,7 @@ void gfx_mouse_move(int dx, int dy, int btn);
 int  gfx_claim(void);
 void gfx_release(void);
 void gfx_size(struct ac_fb *out);
+const char *gfx_driver(void);                  /* "i915", "VBE" или "VGA" */
 void gfx_present(const uint32_t *pix);
 int  gfx_input(struct ac_input *out);
 void gfx_console(char *out);

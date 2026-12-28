@@ -3,6 +3,8 @@
 #ifndef ACRONIUM_UAPI_H
 #define ACRONIUM_UAPI_H
 
+#define AC_VERSION "26.12.5"
+
 enum {
     SYS_EXIT, SYS_SLEEP, SYS_LOG,
     SYS_FB_INFO,          /* (struct ac_fb *)        — только дисплей-сервер */
@@ -22,7 +24,9 @@ enum {
     SYS_FS_READ,          /* (путь, буфер, размер)   -> длина файла целиком */
     SYS_FS_WRITE,         /* (путь, буфер, длина)    — создать или заменить */
     SYS_FS_MKDIR,         /* (путь) */
-    SYS_FS_UNLINK         /* (путь) — файл или пустой каталог */
+    SYS_FS_UNLINK,        /* (путь) — файл или пустой каталог */
+    SYS_SYSINFO,          /* (struct ac_sysinfo *) */
+    SYS_PCI_LIST          /* (struct ac_pci_dev *, max) -> всего устройств */
 };
 
 #define AC_CONSOLE_SIZE (80 * 25 * 2)
@@ -46,5 +50,35 @@ struct ac_fb    { int width, height; };
 struct ac_input { int x, y, buttons; };
 struct ac_dirent { unsigned size; int is_dir; char name[64]; };
 struct ac_msg   { int type, from, arg[5]; char text[40]; };
+
+/* Сведения о системе для приложений (SYS_SYSINFO). */
+struct ac_sysinfo {
+    char version[16];            /* версия ядра/ОС, "26.12.5" */
+    char arch[8];                /* "x86_64" */
+    char cpu_vendor[16];         /* "GenuineIntel" */
+    char cpu_brand[52];          /* модель процессора */
+    unsigned long long mem_total_kb;
+    unsigned long long mem_free_kb;
+    unsigned long long heap_total;   /* куча ядра, байты */
+    unsigned long long heap_used;
+    unsigned long long disk_bytes;
+    unsigned int   uptime_ms;
+    int            width, height;    /* 0x0 — текстовый режим VGA */
+    char display[16];            /* "i915", "VBE", "VGA" */
+    char disk[16];               /* "hda", "sda" или пусто */
+    char nic[16];                /* "e1000" или пусто */
+    unsigned char  nic_present;
+    unsigned char  nic_link;
+    unsigned char  nic_mac[6];
+};
+
+/* Описание PCI-устройства (SYS_PCI_LIST). */
+struct ac_pci_dev {
+    unsigned short vendor_id, device_id;
+    unsigned char  bus, slot, func;
+    unsigned char  class_code, subclass, prog_if, revision;
+    unsigned char  irq_line, reserved;
+    unsigned int   bar[6];
+};
 
 #endif

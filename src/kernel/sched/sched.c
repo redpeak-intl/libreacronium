@@ -318,6 +318,10 @@ uint32_t sched_ticks(void) {
     return pit_get_ticks();
 }
 
+int sched_running(void) {
+    return sched_enabled;
+}
+
 void sched_dump(void) {
     print_string("Tasks:\n");
     for (int i = 0; i < SCHED_MAX_TASKS; i++) {

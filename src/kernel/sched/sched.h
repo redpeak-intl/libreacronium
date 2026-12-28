@@ -75,6 +75,9 @@ task_t *sched_current(void);
 /* Количество тиков таймера с момента загрузки. */
 uint32_t sched_ticks(void);
 
+/* Идёт ли уже многозадачность (после sched_start()). */
+int sched_running(void);
+
 /* Вывести список задач. */
 void sched_dump(void);
 

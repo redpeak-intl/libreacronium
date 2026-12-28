@@ -114,6 +114,7 @@ C_SOURCES = $(wildcard src/kernel/*.c) \
             $(wildcard src/kernel/fs/*.c) \
             $(wildcard src/kernel/sched/*.c) \
             $(wildcard src/kernel/net/*.c) \
+            $(wildcard src/kernel/net/wifi/*.c) \
             $(wildcard src/kernel/net/lwip/core/*.c) \
             $(wildcard src/kernel/net/lwip/core/ipv4/*.c) \
             $(wildcard src/kernel/net/lwip/api/*.c) \

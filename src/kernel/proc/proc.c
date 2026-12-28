@@ -37,6 +37,7 @@ uint32_t proc_scan_modules(uint32_t magic, uint32_t mbi_addr, uint32_t end) {
 #include "../drivers/keyboard.h"
 #include "../fs/vfs.h"
 #include "../memory/memory.h"
+#include "../sysinfo.h"
 
 #define PROCS       12
 #define USER_BASE   0x8000000000ULL
@@ -372,6 +373,23 @@ void syscall_handler(struct regs *r) {
             ret = 0;
         }
         break;
+    case SYS_SYSINFO:
+        if (user_ok(p, a, sizeof(struct ac_sysinfo))) {
+            struct ac_sysinfo info;
+            sysinfo_fill(&info);
+            char *dst = (char *)a;
+            const char *src = (const char *)&info;
+            for (unsigned i = 0; i < sizeof(info); i++) dst[i] = src[i];
+            ret = 0;
+        }
+        break;
+    case SYS_PCI_LIST: {
+        uint64_t max = b > 64 ? 64 : b;
+        if (max && !user_ok(p, a, max * sizeof(struct ac_pci_dev))) break;
+        ret = sysinfo_pci_list(max ? (struct ac_pci_dev *)a : 0,
+                               (unsigned int)max);
+        break;
+    }
     case SYS_FS_READDIR: case SYS_FS_READ: case SYS_FS_WRITE:
     case SYS_FS_MKDIR:   case SYS_FS_UNLINK:
         ret = fs_call(p, r->rax, a, b, r->rdx);

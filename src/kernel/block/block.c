@@ -7,7 +7,7 @@
 #include "../video/video.h"
 
 /* Небольшая таблица устройств — этого хватает для настольного ядра. */
-#define MAX_BLOCK_DEVICES 8
+#define MAX_BLOCK_DEVICES 16
 
 static struct block_device *g_devices[MAX_BLOCK_DEVICES];
 static int g_device_count = 0;
@@ -45,6 +45,17 @@ struct block_device *block_get(const char *name) {
 
 struct block_device *block_first(void) {
     return g_device_count > 0 ? g_devices[0] : (struct block_device *)0;
+}
+
+int block_count(void) {
+    return g_device_count;
+}
+
+struct block_device *block_at(int index) {
+    if (index < 0 || index >= g_device_count) {
+        return (struct block_device *)0;
+    }
+    return g_devices[index];
 }
 
 int block_read(struct block_device *dev, uint32_t lba, void *buffer, uint32_t count) {

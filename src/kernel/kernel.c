@@ -3,9 +3,7 @@
  * @brief Главный файл ядра - точка входа в систему
  */
 
- /* Версия ядра LibreAcronium (единственная точка её задания). */
-#define ACRONIUM_VERSION "26.12.5"
-
+ #include "acronium.h"
  #include "video/video.h"
  #include "idt/idt.h"
  #include "drivers/keyboard.h"
@@ -21,6 +19,7 @@
  #include "fs/fat32.h"
  #include "sched/sched.h"
  #include "net/net.h"
+#include "net/wifi/wpa.h"
  #include "serial.h"
  #include "gfx/gfx.h"
  #include "drivers/usb_hid.h"
@@ -70,7 +69,7 @@
 
      /* Вывод информации о ядре */
      const char *kernel_name = "\nLibreAcronium\n";
-     const char *kernel_ver  = "version " ACRONIUM_VERSION "\n";
+     const char *kernel_ver  = "version " AC_VERSION "\n";
      const char *kernel_msg = "(c) 2026 REDPEAK Software\n";
 
      // Название ядра с цветовым оформлением
@@ -91,12 +90,26 @@
      if (!rootdev) {
          rootdev = ata_init();
      }
+     /* USB Mass Storage: флешка может быть единственным накопителем. */
+     usb_init();
+     /* Разделы MBR/GPT: флешки и диски обычно размечены таблицей разделов. */
+     {
+         int raw_count = block_count();
+         for (int i = 0; i < raw_count; i++)
+             block_scan_partitions(block_at(i));
+     }
      vfs_init();
-     if (rootdev) {
-         struct vfs_fs *rootfs = fat32_mount(rootdev);
-         if (rootfs) {
-             vfs_mount("/", rootfs);
+     struct vfs_fs *rootfs = rootdev ? fat32_mount(rootdev) : 0;
+     if (!rootfs) {
+         for (int i = 0; i < block_count(); i++) {
+             struct block_device *d = block_at(i);
+             if (!d || d == rootdev) continue;
+             rootfs = fat32_mount(d);
+             if (rootfs) break;
          }
+     }
+     if (rootfs) {
+         vfs_mount("/", rootfs);
      }
 
  
@@ -112,6 +125,9 @@
 
      /* Сеть: драйвер e1000, стек lwip, DHCP и задача опроса приёмного кольца. */
      net_init();
+
+     /* Самопроверка мини-WPA2-PSK (PMK/PTK/EAPOL/CCMP). */
+     wpa_selftest();
 
      /* Включаем вытесняющую многозадачность (стартуют tcpip_thread и netrx). */
      if (gfx) gfx_start();

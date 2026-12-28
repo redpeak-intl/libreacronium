@@ -16,6 +16,7 @@
 #include "sched/sched.h"
 #include "proc/proc.h"
 #include "net/net.h"
+#include "net/wifi/wpa.h"
 
 /* kernel_panic определён в kernel.c */
 void kernel_panic(const char* msg);
@@ -155,7 +156,7 @@ static const char *shell_command_names[] = {
     "help", "clear", "meminfo", "heapinfo", "free", "timerinfo", "uptime",
     "lspci", "dmesg", "lsmod", "modinfo", "insmod", "modprobe", "rmmod",
     "ls", "cd", "pwd", "cat", "hexdump", "mkdir", "rm", "cp", "mv",
-    "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp",
+    "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp", "wpa",
     "sched", "run", "reboot", "panic",
     (const char *)0
 };
@@ -249,6 +250,7 @@ static void shell_print_help(void) {
     console_println("  netstat   - show network stats and tasks");
     console_println("  ping IP   - send ICMP echo: ping IP [count]");
     console_println("  dhcp      - restart DHCP client");
+    console_println("  wpa       - WPA2-PSK self-test / Wi-Fi status");
     console_println("  run NAME  - run a userspace program (GFX, x86_64)");
         console_println("  sched     - list kernel tasks");
     console_println("  reboot    - reboot the machine");
@@ -475,6 +477,10 @@ void shell_execute(const char *cmd) {
         }
     } else if (str_eq(cmd, "mount")) {
         vfs_list_mounts();
+    } else if (str_eq(cmd, "wpa")) {
+        console_println("WPA2-PSK: PMK/PTK/EAPOL/CCMP + mini-supplicant");
+        console_println(wpa_selftest() == 0 ? "wpa: self-test OK" : "wpa: self-test FAILED");
+        console_println("wifi: драйвер RTL8811CU (EHCI/USB2) пока не реализован");
     } else if (str_eq(cmd, "ifconfig")) {
         net_ifconfig();
     } else if (str_eq(cmd, "netstat")) {
