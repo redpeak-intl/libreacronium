@@ -41,6 +41,8 @@ typedef struct task {
     uint32_t         stack_size;            /* Размер стека в байтах */
     uint32_t         wake_tick;             /* Тик пробуждения (для SLEEPING) */
     struct task     *qnext;                 /* Связь в очереди ожидания */
+    uint64_t         cr3;                   /* 0 — таблицы ядра */
+    void            *stack_raw;             /* для kfree */
     void            *tramp[2];              /* [0]=entry, [1]=arg для старта */
 } task_t;
 
@@ -86,5 +88,8 @@ uintptr_t sched_yield_isr(uintptr_t esp);
 
 /* Завершение текущей задачи (вызывается из трамплина). */
 void sched_task_exit(void);
+
+/* Освободить стек и слот завершённой задачи. */
+void sched_reap(task_t *t);
 
 #endif /* SCHED_H */

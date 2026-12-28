@@ -4,6 +4,7 @@
  */
 
 #include "exceptions.h"
+#include "../proc/proc.h"
 #include "../video/video.h"
 
 // Сообщения для каждого типа исключений
@@ -50,6 +51,9 @@ const char *exception_messages[] = {
  */
 void exception_handler(registers_t *regs)
 {
+    /* Исключение в ring 3 убивает только процесс. */
+    if (regs->cs & 3) proc_fault(exception_messages[regs->int_no]);
+
     // Установка красного цвета для сообщения об ошибке
     set_color(COLOR_RED, COLOR_BLACK);
     

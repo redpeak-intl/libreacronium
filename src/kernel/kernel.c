@@ -4,7 +4,7 @@
  */
 
  /* Версия ядра LibreAcronium (единственная точка её задания). */
-#define ACRONIUM_VERSION "26.12.1"
+#define ACRONIUM_VERSION "26.12.5"
 
  #include "video/video.h"
  #include "idt/idt.h"
@@ -22,6 +22,9 @@
  #include "sched/sched.h"
  #include "net/net.h"
  #include "serial.h"
+ #include "gfx/gfx.h"
+ #include "drivers/usb_hid.h"
+ #include "proc/proc.h"
  #include <stdarg.h>
  #include <stdbool.h>
  
@@ -42,20 +45,26 @@
      /* Экран очищается один раз в самом начале. Раньше clear_screen() стоял
         после части инициализаций и стирал их сообщения — теперь весь журнал
         загрузки остаётся на экране. */
+     /* В графическом режиме текст пишется в теневой буфер. */
+     int gfx = gfx_init(magic, mbi_addr);
+
      clear_screen();
 
      /* Кириллица в знакогенераторе VGA (CP866, байты 0x80..0xFF). */
-     vga_load_cyrillic_font();
+     if (!gfx) vga_load_cyrillic_font();
 
      idt_init();         // Настройка таблицы прерываний
      keyboard_init();    // Инициализация драйвера клавиатуры
      pit_init();         // Инициализация системного таймера
      
      /* Инициализация менеджера памяти */
-     pmm_init((uint32_t)&_kernel_end, magic, mbi_addr);
+     /* Модули загрузчика (программы) лежат после ядра — не затирать их. */
+     uint32_t boot_end = proc_scan_modules(magic, mbi_addr,
+                                           (uint32_t)(uintptr_t)&_kernel_end);
+     pmm_init(boot_end, magic, mbi_addr);
      
      /* Инициализация кучи ядра (начинаем после ядра) */
-     uint32_t heap_start = align_up((uint32_t)&_kernel_end + 1024 * 1024, PAGE_SIZE); /* 1MB после ядра */
+     uint32_t heap_start = align_up(boot_end + 1024 * 1024, PAGE_SIZE); /* 1MB после ядра */
      uint32_t heap_size = 4 * 1024 * 1024; /* 4MB для кучи (сеть lwip + стеки задач) */
      heap_init(heap_start, heap_size);
 
@@ -105,7 +114,11 @@
      net_init();
 
      /* Включаем вытесняющую многозадачность (стартуют tcpip_thread и netrx). */
+     if (gfx) gfx_start();
+     usb_hid_start();
+     if (gfx) proc_init();
      sched_start();
+     if (gfx) proc_run("zserver");
 
  
      /**

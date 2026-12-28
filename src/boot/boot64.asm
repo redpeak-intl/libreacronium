@@ -18,8 +18,13 @@
 section .text
         align 4
         dd 0x1BADB002              ; Магическое число Multiboot
-        dd 0x10002                 ; Флаги: mem_* (0x02) + AOUT-kludge (0x10000)
-        dd - (0x1BADB002 + 0x10002); Контрольная сумма
+%ifdef GFX
+%define MB_FLAGS 0x10006
+%else
+%define MB_FLAGS 0x10002
+%endif
+        dd MB_FLAGS                 ; Флаги: mem_* (0x02) + AOUT-kludge (0x10000)
+        dd - (0x1BADB002 + MB_FLAGS); Контрольная сумма
         ;
         ; AOUT-kludge (обязателен для QEMU). Встроенный загрузчик QEMU
         ; отказывается грузить 64-битный ELF по обычному пути multiboot
@@ -33,6 +38,9 @@ section .text
         dd _kernel_load_end        ; load_end_addr — конец файловых данных
         dd _kernel_end             ; bss_end_addr  — конец секции BSS
         dd start                   ; entry_addr    — точка входа (32-бит)
+%ifdef GFX
+        dd 0, 1024, 768, 32
+%endif
 
 global start
 extern kmain

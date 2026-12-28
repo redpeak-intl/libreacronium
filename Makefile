@@ -13,6 +13,11 @@ SRCDIR := src
 BUILDDIR := build
 OBJDIR := $(BUILDDIR)/$(ARCH)
 
+# GFX=1 — графический режим (framebuffer + мышь). Загрузка только через GRUB (make iso).
+ifeq ($(GFX),1)
+OBJDIR := $(BUILDDIR)/$(ARCH)-gfx
+endif
+
 # Загружаемые модули (.ko) — собираются отдельно и встраиваются в образ ядра.
 # Исходники лежат в modules/, имя модуля = имя файла без расширения.
 MODULES := hello world 8139too
@@ -64,8 +69,15 @@ LD      := ld
 OBJCOPY := objcopy
 GDB     := gdb
 
+ifeq ($(GFX),1)
+NASMFLAGS += -DGFX
+endif
+
+# Программы userspace для ISO (модули Multiboot; имя модуля — имя файла без .elf).
+USERSPACE ?=
+
 # Общие пути включения для исходников ядра (относительно корня проекта).
-KINCLUDES := -Isrc/kernel -Isrc/kernel/net \
+KINCLUDES := -Iinclude -Isrc/kernel -Isrc/kernel/net \
              -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port \
              -Isrc/kernel/linuxkpi/include
 CFLAGS += $(KINCLUDES)
@@ -92,6 +104,8 @@ QEMUFLAGS_DEBUG := -display gtk -kernel $(KERNEL) $(QEMU_NET) -s -S
 ASM_SOURCES := $(BOOT_ASM) $(IDT_ASM)
 C_SOURCES = $(wildcard src/kernel/*.c) \
             $(wildcard src/kernel/video/*.c) \
+            $(wildcard src/kernel/gfx/*.c) \
+            $(wildcard src/kernel/proc/*.c) \
             $(wildcard src/kernel/idt/*.c) \
             $(wildcard src/kernel/drivers/*.c) \
             $(wildcard src/kernel/memory/*.c) \
@@ -112,6 +126,11 @@ MODULE_BLOBS := $(patsubst %, $(OBJDIR)/modules/%_blob.o, $(MODULES))
 
 # Не удалять промежуточные .ko — их удобно смотреть через readelf/objdump.
 .PRECIOUS: $(MODULE_KO)
+
+# Переход в ring 3 (только x86_64).
+ifeq ($(ARCH),x86_64)
+ASM_SOURCES += src/kernel/proc/syscall64.asm
+endif
 
 # Объектные файлы (в build/$(ARCH)/)
 ASM_OBJECTS = $(patsubst src/%.asm, $(OBJDIR)/%.o, $(ASM_SOURCES))
@@ -140,6 +159,8 @@ iso: $(KERNEL)
 	@mkdir -p $(BUILDDIR)/iso/boot/grub
 	@cp $(KERNEL) $(BUILDDIR)/iso/boot/
 	@printf 'set timeout=0\nmenuentry "libreacronium $(ARCH)" {\n    multiboot /boot/%s\n    boot\n}\n' "$(KERNEL)" > $(BUILDDIR)/iso/boot/grub/grub.cfg
+	@for f in $(USERSPACE); do n=$$(basename $$f .elf); cp $$f $(BUILDDIR)/iso/boot/; \
+	    sed -i "s|^    boot$$|    module /boot/$$n.elf $$n\n    boot|" $(BUILDDIR)/iso/boot/grub/grub.cfg; done
 	@cp $(GRUB_DIR)/*.mod $(GRUB_DIR)/*.lst $(BUILDDIR)/iso/boot/grub/ 2>/dev/null || true
 	@grub-mkimage -O i386-pc -p /boot/grub -o $(BUILDDIR)/core.img $(GRUB_MODULES)
 	@cat $(GRUB_DIR)/cdboot.img $(BUILDDIR)/core.img > $(BUILDDIR)/iso/boot/grub/eltorito.img

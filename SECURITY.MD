@@ -8,7 +8,7 @@
 | ------------------------- | ------------------ |
 | 04.12-experimental        | :x:                |
 | 09.12-stable              | :white_check_mark: |
-| 26.12.1-stable            | :white_check_mark: |
+| 26.12.5-stable            | :white_check_mark: |
 
 ## Сообщить об уязвимости
 

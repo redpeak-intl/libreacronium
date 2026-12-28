@@ -14,6 +14,7 @@
 #include "module/module.h"
 #include "fs/vfs.h"
 #include "sched/sched.h"
+#include "proc/proc.h"
 #include "net/net.h"
 
 /* kernel_panic определён в kernel.c */
@@ -155,7 +156,7 @@ static const char *shell_command_names[] = {
     "lspci", "dmesg", "lsmod", "modinfo", "insmod", "modprobe", "rmmod",
     "ls", "cd", "pwd", "cat", "hexdump", "mkdir", "rm", "cp", "mv",
     "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp",
-    "sched", "reboot", "panic",
+    "sched", "run", "reboot", "panic",
     (const char *)0
 };
 
@@ -248,7 +249,8 @@ static void shell_print_help(void) {
     console_println("  netstat   - show network stats and tasks");
     console_println("  ping IP   - send ICMP echo: ping IP [count]");
     console_println("  dhcp      - restart DHCP client");
-    console_println("  sched     - list kernel tasks");
+    console_println("  run NAME  - run a userspace program (GFX, x86_64)");
+        console_println("  sched     - list kernel tasks");
     console_println("  reboot    - reboot the machine");
     console_println("  panic     - trigger kernel panic");
 }
@@ -477,6 +479,8 @@ void shell_execute(const char *cmd) {
         net_ifconfig();
     } else if (str_eq(cmd, "netstat")) {
         net_stat();
+    } else if (parse_cmd(cmd, "run", &arg)) {
+        if (proc_run(arg) != 0) console_println("run: no such program (GFX, x86_64)");
     } else if (str_eq(cmd, "sched")) {
         sched_dump();
     } else if (str_eq(cmd, "dhcp")) {

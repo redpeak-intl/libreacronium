@@ -14,6 +14,7 @@
  */
 
 #include "sched.h"
+#include "../proc/proc.h"
 #include "../memory/memory.h"
 #include "../drivers/pit.h"
 #include "../video/video.h"
@@ -127,6 +128,8 @@ task_t *sched_create(const char *name, void (*entry)(void *), void *arg,
     t->stack_base = (uint32_t)base;
     t->stack_size = stack_size;
     t->wake_tick = 0;
+    t->cr3 = 0;
+    t->stack_raw = raw;
     t->qnext = 0;
     t->tramp[0] = (void *)entry;
     t->tramp[1] = arg;
@@ -218,6 +221,7 @@ static uintptr_t sched_schedule(uintptr_t esp) {
 
     current_id = next;
     tasks[next].state = TASK_RUNNING;
+    proc_switch(tasks[next].cr3, (uint64_t)tasks[next].stack_base + tasks[next].stack_size);
     return (uintptr_t)tasks[next].esp;
 }
 
@@ -294,6 +298,12 @@ void sched_task_exit(void) {
     for (;;) {
         sched_yield();
     }
+}
+
+void sched_reap(task_t *t) {
+    if (!t || t->state != TASK_DEAD) return;
+    kfree(t->stack_raw);
+    t->state = TASK_UNUSED;
 }
 
 /* ------------------------------------------------------------------ */
