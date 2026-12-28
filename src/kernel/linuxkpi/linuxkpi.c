@@ -601,7 +601,7 @@ static void kpi_register_cb(void *arg) {
 int register_netdev(struct net_device *dev) {
     if (!dev) return -EINVAL;
     if (!net_is_up()) {
-        console_println("linuxkpi: сетевой стек не инициализирован");
+        console_println("linuxkpi: network stack is not initialized");
         return -ENODEV;
     }
 
@@ -628,7 +628,7 @@ int register_netdev(struct net_device *dev) {
     }
     if (dev->netdev_ops && dev->netdev_ops->ndo_open) {
         if (dev->netdev_ops->ndo_open(dev) != 0) {
-            console_println("linuxkpi: ndo_open() завершился ошибкой");
+            console_println("linuxkpi: ndo_open() failed");
         }
     }
 

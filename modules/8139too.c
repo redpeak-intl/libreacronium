@@ -463,7 +463,7 @@ static int rtl8139_open(struct net_device *dev) {
     tp->rx_ring_alloc = (unsigned char *)kmalloc(RX_BUF_TOT_LEN + 32);
     tp->tx_bufs_alloc = (unsigned char *)kmalloc(TX_BUF_TOT_LEN + 32);
     if (!tp->rx_ring_alloc || !tp->tx_bufs_alloc) {
-        pr_err(DRV_NAME ": не удалось выделить буферы кольца\n");
+        pr_err(DRV_NAME ": failed to allocate ring buffers\n");
         return -ENOMEM;
     }
 
@@ -474,7 +474,7 @@ static int rtl8139_open(struct net_device *dev) {
     rtl8139_init_ring(dev);
     rtl8139_hw_start(dev);
 
-    pr_info(DRV_NAME ": %s запущен, MMIO %08lx IRQ %d\n",
+    pr_info(DRV_NAME ": %s started, MMIO %08lx IRQ %d\n",
             dev->name, (unsigned long)dev->base_addr, dev->irq);
     return 0;
 }
@@ -541,7 +541,7 @@ static int rtl8139_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
         }
     }
     if (bar < 0 || pci_resource_len(pdev, bar) < RTL_MIN_IO_SIZE) {
-        pr_err(DRV_NAME ": не найден MMIO-регион\n");
+        pr_err(DRV_NAME ": MMIO region not found\n");
         return -ENODEV;
     }
 
@@ -549,7 +549,7 @@ static int rtl8139_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
     mmio_len   = pci_resource_len(pdev, bar);
     io = ioremap(mmio_start, mmio_len);
     if (!io) {
-        pr_err(DRV_NAME ": ioremap() не удался\n");
+        pr_err(DRV_NAME ": ioremap() failed\n");
         return -ENOMEM;
     }
 
@@ -586,14 +586,14 @@ static int rtl8139_probe(struct pci_dev *pdev, const struct pci_device_id *id) {
 
     rc = register_netdev(dev);
     if (rc) {
-        pr_err(DRV_NAME ": register_netdev() не удался\n");
+        pr_err(DRV_NAME ": register_netdev() failed\n");
         free_netdev(dev);
         iounmap(io);
         return rc;
     }
 
     pci_set_drvdata(pdev, dev);
-    pr_info(DRV_NAME ": RTL8139 обнаружен по адресу %02x:%02x.%x\n",
+    pr_info(DRV_NAME ": RTL8139 found at %02x:%02x.%x\n",
             pdev->bus, pdev->slot, pdev->func);
     return 0;
 }
@@ -628,14 +628,14 @@ static struct pci_driver rtl8139_pci_driver = {
 static int rtl8139_init(void) {
     int rc = pci_register_driver(&rtl8139_pci_driver);
     if (rc) {
-        pr_info(DRV_NAME ": RTL8139 не найден на шине PCI\n");
+        pr_info(DRV_NAME ": RTL8139 not found on PCI bus\n");
     }
     return 0;
 }
 
 static void rtl8139_exit(void) {
     pci_unregister_driver(&rtl8139_pci_driver);
-    pr_info(DRV_NAME ": драйвер выгружен\n");
+    pr_info(DRV_NAME ": driver unloaded\n");
 }
 
 module_init(rtl8139_init);

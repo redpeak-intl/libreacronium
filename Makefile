@@ -5,7 +5,7 @@ SHELL := /bin/bash
 ARCH ?= i686
 
 ifeq ($(filter $(ARCH),i686 x86_64),)
-$(error Неподдерживаемая ARCH=$(ARCH). Используйте i686 или x86_64)
+$(error Unsupported ARCH=$(ARCH). Use i686 or x86_64)
 endif
 
 # Директории
@@ -155,7 +155,7 @@ x86_64:
 # Образ грузится через GRUB (legacy BIOS) как с оптического диска, так и с
 # USB-накопителя: запись на флешку — `dd if=$(ISO) of=/dev/sdX bs=4M`.
 iso: $(KERNEL)
-	@echo -e "\n💿 \033[1;36mСборка загрузочного образа $(ISO) ($(ARCH))...\033[0m"
+	@echo -e "\n💿 \033[1;36mBuilding boot image $(ISO) ($(ARCH))...\033[0m"
 	@rm -rf $(BUILDDIR)/iso
 	@mkdir -p $(BUILDDIR)/iso/boot/grub
 	@cp $(KERNEL) $(BUILDDIR)/iso/boot/
@@ -169,7 +169,7 @@ iso: $(KERNEL)
 	    -b boot/grub/eltorito.img -no-emul-boot -boot-load-size 4 -boot-info-table \
 	    --grub2-boot-info --grub2-mbr $(GRUB_DIR)/boot_hybrid.img \
 	    $(BUILDDIR)/iso >/dev/null
-	@echo -e "✅ \033[1;32mГотово: $(ISO)\033[0m"
+	@echo -e "✅ \033[1;32mDone: $(ISO)\033[0m"
 
 # Удаление собранного образа
 iso-clean:
@@ -177,21 +177,21 @@ iso-clean:
 
 # Запуск в QEMU (для текущей ARCH)
 run: $(KERNEL)
-	@echo -e "\n🚀 \033[1;36mЗапуск ядра ($(KERNEL)) в QEMU...\033[0m"
+	@echo -e "\n🚀 \033[1;36mStarting kernel ($(KERNEL)) in QEMU...\033[0m"
 	@$(QEMU) $(QEMUFLAGS_RUN)
 
 # Отладка (QEMU + GDB, для текущей ARCH)
 debug: $(KERNEL)
-	@echo -e "\n🐞 \033[1;35mОтладка ($(KERNEL)):\033[0m"
-	@echo -e "  1. QEMU ждёт подключения GDB на порту :1234"
-	@echo -e "  2. В новом терминале выполните: \033[1;33mgdb -x .gdbinit $(KERNEL)\033[0m"
+	@echo -e "\n🐞 \033[1;35mDebugging ($(KERNEL)):\033[0m"
+	@echo -e "  1. QEMU waits for GDB connection on port :1234"
+	@echo -e "  2. In another terminal run: \033[1;33mgdb -x .gdbinit $(KERNEL)\033[0m"
 	@$(QEMU) $(QEMUFLAGS_DEBUG)
 
 # Линковка ядра текущей архитектуры
 $(KERNEL): $(OBJECTS)
-	@echo -e "\n🔗 \033[1;34mЛинковка $(ARCH)...\033[0m"
+	@echo -e "\n🔗 \033[1;34mLinking $(ARCH)...\033[0m"
 	@$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
-	@echo -e "✅ \033[1;32mСобрано: $@\033[0m"
+	@echo -e "✅ \033[1;32mBuilt: $@\033[0m"
 
 # Правила компиляции
 $(OBJDIR)/%.o: $(SRCDIR)/%.asm
@@ -223,19 +223,19 @@ $(OBJDIR)/modules/%_blob.o: $(OBJDIR)/modules/%.ko
 
 # Очистка
 clean:
-	@echo -e "\n🧹 \033[1;31mУдаляю build/ и kernel-*...\033[0m"
+	@echo -e "\n🧹 \033[1;31mRemoving build/ and kernel-*...\033[0m"
 	@rm -rf $(BUILDDIR) kernel kernel-i686 kernel-x86_64
 
 # Помощь
 help:
-	@echo -e "\n\033[1;35m📜 Помощь:\033[0m"
-	@echo -e "  \033[1;36mmake all\033[0m              — собрать ядро под обе архитектуры (i686 + x86_64)"
-	@echo -e "  \033[1;36mmake i686\033[0m             — собрать только 32-битное ядро (kernel-i686)"
-	@echo -e "  \033[1;36mmake x86_64\033[0m           — собрать только 64-битное ядро (kernel-x86_64)"
-	@echo -e "  \033[1;36mmake ARCH=x86_64 run\033[0m   — запустить выбранную архитектуру в QEMU"
-	@echo -e "  \033[1;36mmake iso\033[0m             — собрать загрузочный образ (CD/DVD + USB)"
-	@echo -e "  \033[1;36mmake iso-clean\033[0m       — удалить загрузочный образ"
-	@echo -e "  \033[1;36mmake debug\033[0m            — отладка (QEMU + GDB)"
-	@echo -e "  \033[1;36mmake clean\033[0m            — очистить проект"
-	@echo -e "  \033[1;36mmake help\033[0m             — эта справка"
-	@echo -e "\n\033[3mУдачи в разработке! 🚀\033[0m"
+	@echo -e "\n\033[1;35m📜 Help:\033[0m"
+	@echo -e "  \033[1;36mmake all\033[0m              — build the kernel for both architectures (i686 + x86_64)"
+	@echo -e "  \033[1;36mmake i686\033[0m             — build only the 32-bit kernel (kernel-i686)"
+	@echo -e "  \033[1;36mmake x86_64\033[0m           — build only the 64-bit kernel (kernel-x86_64)"
+	@echo -e "  \033[1;36mmake ARCH=x86_64 run\033[0m   — run the selected architecture in QEMU"
+	@echo -e "  \033[1;36mmake iso\033[0m             — build the boot image (CD/DVD + USB)"
+	@echo -e "  \033[1;36mmake iso-clean\033[0m       — remove the boot image"
+	@echo -e "  \033[1;36mmake debug\033[0m            — debugging (QEMU + GDB)"
+	@echo -e "  \033[1;36mmake clean\033[0m            — clean the project"
+	@echo -e "  \033[1;36mmake help\033[0m             — this help"
+	@echo -e "\n\033[3mHappy hacking! 🚀\033[0m"

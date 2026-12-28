@@ -183,7 +183,7 @@ int e1000_init(void) {
 
     /* Ищем 82540EM (0x100E). Если не нашли — любой сетевой контроллер Intel. */
     if (pci_find_device(PCI_VENDOR_INTEL, 0x100E, &dev) != 0) {
-        print_string_color("e1000: устройство не найдено\n", COLOR_RED, COLOR_BLACK);
+        print_string_color("e1000: device not found\n", COLOR_RED, COLOR_BLACK);
         return -1;
     }
 
@@ -200,7 +200,7 @@ int e1000_init(void) {
     pci_enable_mmio_busmaster(&dev);
     uint32_t bar0 = pci_bar_mmio_base(&dev, 0);
     if (bar0 == 0) {
-        print_string_color("e1000: BAR0 не является MMIO\n", COLOR_RED, COLOR_BLACK);
+        print_string_color("e1000: BAR0 is not MMIO\n", COLOR_RED, COLOR_BLACK);
         return -1;
     }
     mmio_base = (volatile uint8_t *)(uintptr_t)bar0;

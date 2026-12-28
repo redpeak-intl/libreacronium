@@ -480,7 +480,7 @@ void shell_execute(const char *cmd) {
     } else if (str_eq(cmd, "wpa")) {
         console_println("WPA2-PSK: PMK/PTK/EAPOL/CCMP + mini-supplicant");
         console_println(wpa_selftest() == 0 ? "wpa: self-test OK" : "wpa: self-test FAILED");
-        console_println("wifi: драйвер RTL8811CU (EHCI/USB2) пока не реализован");
+        console_println("wifi: RTL8811CU driver (EHCI/USB2) is not implemented yet");
     } else if (str_eq(cmd, "ifconfig")) {
         net_ifconfig();
     } else if (str_eq(cmd, "netstat")) {
@@ -491,9 +491,9 @@ void shell_execute(const char *cmd) {
         sched_dump();
     } else if (str_eq(cmd, "dhcp")) {
         if (net_dhcp_renew() == 0) {
-            console_println("dhcp: клиент перезапущен");
+            console_println("dhcp: client restarted");
         } else {
-            console_println("dhcp: сеть недоступна");
+            console_println("dhcp: network unavailable");
         }
     } else if (parse_cmd(cmd, "ping", &arg)) {
         char host[64];
