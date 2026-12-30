@@ -279,6 +279,16 @@ void sched_sleep_ms(uint32_t ms) {
     uint32_t ticks = (ms * freq) / 1000;
     if (ticks == 0) ticks = 1;
 
+    /* Idle-задача (в ней работает оболочка ядра) «спать» не может: планировщик
+       выбирает её, когда некого больше запускать. Ждём тики на hlt. */
+    if (current_id == 0) {
+        uint32_t end = pit_get_ticks() + ticks;
+        while ((int32_t)(pit_get_ticks() - end) < 0)
+            __asm__ volatile("sti; hlt");
+        sched_irq_restore(flags);
+        return;
+    }
+
     task_t *cur = &tasks[current_id];
     cur->wake_tick = pit_get_ticks() + ticks;
     cur->state = TASK_SLEEPING;

@@ -26,7 +26,12 @@ enum {
     SYS_FS_MKDIR,         /* (путь) */
     SYS_FS_UNLINK,        /* (путь) — файл или пустой каталог */
     SYS_SYSINFO,          /* (struct ac_sysinfo *) */
-    SYS_PCI_LIST          /* (struct ac_pci_dev *, max) -> всего устройств */
+    SYS_PCI_LIST,         /* (struct ac_pci_dev *, max) -> всего устройств */
+    SYS_POWEROFF,          /* () — возвращается только при неудаче */
+    SYS_HTTP_GET,         /* (const struct ac_url *, буфер, размер) -> длина */
+    SYS_DISPLAY_CAN_SET,  /* ()                      -> 1, если режим меняется на ходу */
+    SYS_DISPLAY_SET,      /* (ширина, высота)        — только дисплей-сервер */
+    SYS_SURFACE_READ      /* (pid, uint32_t *) кадр программы KolibriOS — только сервер */
 };
 
 #define AC_CONSOLE_SIZE (80 * 25 * 2)
@@ -40,6 +45,11 @@ enum {
 #define AC_ENOTEMPTY -7
 #define AC_EINVAL   -8
 #define AC_EBIG     -9     /* файл не помещается в буфер */
+#define AC_ENONET  -11    /* сети нет */
+#define AC_EHOST   -12    /* имя не разрешилось */
+#define AC_EBUSY   -13    /* идёт другой запрос */
+#define AC_HTTP_MAX (192 * 1024)
+struct ac_url { char host[128]; char path[512]; int port; };
 #define AC_EROFS    -10    /* носитель только для чтения */
 #define AC_KEY_UP    1
 #define AC_KEY_DOWN  2

@@ -23,5 +23,9 @@ const char *gfx_driver(void);                  /* "i915", "VBE" или "VGA" */
 void gfx_present(const uint32_t *pix);
 int  gfx_input(struct ac_input *out);
 void gfx_console(char *out);
+uint32_t gfx_fb_address(void);
+/* Смена режима на ходу: только адаптеры Bochs VBE (QEMU, VirtualBox, Bochs). */
+int  gfx_can_set_mode(void);
+int  gfx_set_mode(int w, int h);          /* 0 — успех */
 
 #endif

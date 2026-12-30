@@ -44,22 +44,26 @@ const void *proc_module(const char *name, uint32_t *size) {
 
 #ifdef __x86_64__
 #include "acronium.h"
+#include "protocol.h"
+#include "../compat/kolibri.h"
+#include "../drivers/acpi.h"
 #include "../idt/idt.h"
 #include "../sched/sched.h"
 #include "../video/video.h"
 #include "../drivers/keyboard.h"
 #include "../fs/vfs.h"
+#include "../net/http.h"
 #include "../memory/memory.h"
 #include "../sysinfo.h"
 
 #define PROCS       12
 #define USER_BASE   0x8000000000ULL
-#define IMG_MAX     (24u << 20)
+#define IMG_MAX     (32u << 20)
 #define STACK_PAGES 16
 #define STACK_BASE  (USER_BASE + 0x4000000)
 #define PAGE        4096
 #define US          7ULL            /* present | rw | user */
-#define POOL_PAGES  12288           /* 48 МиБ на все процессы */
+#define POOL_PAGES  16384           /* 64 МиБ на все процессы */
 #define QUEUE       64
 
 struct tss {
@@ -74,6 +78,8 @@ static struct proc {
     char arg[AC_PATH_MAX];
     int pid;
     uint64_t img_size, entry;
+    int kos;                   /* программа KolibriOS */
+    uint32_t kstack;
     struct ac_msg queue[QUEUE];
     unsigned head, tail;
 } procs[PROCS];
@@ -83,10 +89,12 @@ static uint8_t owner[POOL_PAGES];      /* 0 — свободна, иначе с�
 static struct proc *server;
 static int next_gen;
 static struct tss tss;
-static uint64_t gdt[7], kernel_cr3;
+static uint64_t gdt[9], kernel_cr3, kos_base;
 
 extern void syscall_entry(void);
 extern void user_enter(uint64_t rip, uint64_t rsp);
+extern void user_enter32(uint64_t eip, uint64_t esp);
+extern void kos_entry(void);
 
 static uint64_t read_cr3(void) { uint64_t v; __asm__ volatile("mov %%cr3,%0" : "=r"(v)); return v; }
 static void write_cr3(uint64_t v) { __asm__ volatile("mov %0,%%cr3" : : "r"(v) : "memory"); }
@@ -96,6 +104,8 @@ void proc_switch(uint64_t cr3, uint64_t rsp0) {
     tss.rsp[0] = rsp0;
     uint64_t want = cr3 ? cr3 : kernel_cr3;
     if (read_cr3() != want) write_cr3(want);
+    /* Сегмент данных 32-битных программ: в 64-битном коде он ничего не значит. */
+    if (kos_base) __asm__ volatile("mov %w0, %%ds; mov %w0, %%es" : : "r"(0x43));
 }
 
 /* ---- Память ---- */
@@ -190,6 +200,15 @@ void proc_init(void) {
     gdt[6] = base >> 32;
     tss.iomap = sizeof(tss);          /* порты из ring 3 запрещены */
 
+    kos_base = kolibri_window(gfx_fb_address());
+    if (kos_base) {   /* 0x3B код и 0x43 данные: база kos_base, предел 16 МиБ */
+        uint64_t seg = 0x0FFF | (((kos_base >> 24) & 0xFF) << 56) | (0x0CULL << 52);
+        gdt[7] = seg | (0xFAULL << 40);
+        gdt[8] = seg | (0xF2ULL << 40);
+        idt_set_gate(0x40, (unsigned long)kos_entry);
+        IDT[0x40].type_attr = 0xEE;
+    }
+
     struct { uint16_t limit; uint64_t base; } __attribute__((packed)) gdtr =
         { sizeof(gdt) - 1, (uint64_t)gdt };
     __asm__ volatile("lgdt %0; ltr %w1" : : "m"(gdtr), "r"(0x28));
@@ -222,6 +241,7 @@ static int push(struct proc *to, const struct ac_msg *m) {
 }
 
 static void finish(struct proc *p) {
+    if (p->kos) kolibri_exit(p - procs);
     if (p == server) {
         server = 0;
         keyboard_grab(0);
@@ -244,6 +264,28 @@ void proc_fault(const char *what) {
 }
 
 struct regs { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax; };
+
+/* ---- Интерфейс для слоя KolibriOS ---- */
+uint8_t *proc_map(int slot, uint64_t *pml4, uint64_t va) { return map_page(slot, pml4, va); }
+void *proc_page(int slot) { return page_alloc(slot); }
+void proc_exit(void) { struct proc *p = current(); if (p) finish(p); }
+int proc_to_server(int slot, struct ac_msg *m) {
+    if (!server) return -1;
+    m->from = procs[slot].pid;
+    return push(server, m);
+}
+int proc_recv(int slot, struct ac_msg *m) {
+    struct proc *p = &procs[slot];
+    if (p->head == p->tail) return 0;
+    *m = p->queue[p->tail];
+    p->tail = (p->tail + 1) % QUEUE;
+    return 1;
+}
+void kos_handler(struct kos_regs *r) {
+    struct proc *p = current();
+    if (p && p->kos) kolibri_syscall(p - procs, r);
+    else proc_fault("int 0x40 from a native program");
+}
 
 /* Строка из памяти процесса; -1, если адрес чужой или строка длиннее буфера. */
 static int user_string(struct proc *p, uint64_t a, char *out, int max) {
@@ -296,6 +338,26 @@ static int64_t fs_call(struct proc *p, uint64_t nr, uint64_t a, uint64_t b, uint
     case SYS_FS_UNLINK: return vfs_unlink(path);
     }
     return AC_EINVAL;
+}
+
+/* Сеть ждёт долго: копируем запрос в ядро и разрешаем прерывания. */
+static int64_t http_call(struct proc *p, uint64_t a, uint64_t b, uint64_t cap) {
+    static char data[AC_HTTP_MAX];
+    static int owner;
+    static struct ac_url url;
+    if (cap > AC_HTTP_MAX) cap = AC_HTTP_MAX;
+    if (!user_ok(p, a, sizeof(url)) || !user_ok(p, b, cap)) return AC_EINVAL;
+    if (owner) return AC_EBUSY;
+    owner = 1;
+    for (unsigned i = 0; i < sizeof(url); i++) ((char *)&url)[i] = ((const char *)a)[i];
+    url.host[sizeof(url.host) - 1] = 0;
+    url.path[sizeof(url.path) - 1] = 0;
+    __asm__ volatile("sti");
+    long n = http_get(url.host, url.port, url.path, data, (uint32_t)cap);
+    __asm__ volatile("cli");
+    for (long i = 0; i < n; i++) ((char *)b)[i] = data[i];
+    owner = 0;
+    return n;
 }
 
 void syscall_handler(struct regs *r) {
@@ -377,6 +439,15 @@ void syscall_handler(struct regs *r) {
             }
         }
         break;
+    case SYS_POWEROFF:
+        acpi_poweroff();
+        break;
+    case SYS_DISPLAY_CAN_SET:
+        ret = gfx_can_set_mode();
+        break;
+    case SYS_DISPLAY_SET:
+        if (p == server && a <= 2560 && b <= 1600) ret = gfx_set_mode((int)a, (int)b);
+        break;
     case SYS_SPAWN: {
         char name[16], arg[AC_PATH_MAX] = "";
         if (user_string(p, a, name, sizeof(name))) break;
@@ -417,6 +488,16 @@ void syscall_handler(struct regs *r) {
     case SYS_KEY_READ:
         if (p == server) ret = keyboard_grab_read();
         break;
+    case SYS_HTTP_GET:
+        ret = http_call(p, a, b, r->rdx);
+        break;
+    case SYS_SURFACE_READ:
+        if (p == server && user_ok(p, b, (uint64_t)ZP_MAX_W * ZP_MAX_H * 4))
+            for (int i = 0; i < PROCS; i++)
+                if (procs[i].pid == (int)a && procs[i].kos && procs[i].task &&
+                    procs[i].task->state != TASK_DEAD)
+                    ret = kolibri_surface(i, (uint32_t *)b);
+        break;
     case SYS_TIME_MS:
         ret = (uint64_t)sched_ticks() * 10;   /* таймер 100 Гц */
         break;
@@ -426,6 +507,7 @@ void syscall_handler(struct regs *r) {
 
 static void proc_start(void *arg) {
     struct proc *p = arg;
+    if (p->kos) user_enter32(p->entry, p->kstack);
     user_enter(p->entry, STACK_BASE + STACK_PAGES * PAGE - 8);
 }
 
@@ -452,7 +534,10 @@ static int spawn(const char *name, const char *arg) {
         }
         for (const char *e = ".elf"; *e; e++) path[n++] = *e;
         path[n] = 0;
-        if (vfs_read_file(path, &data, &file.size) != VFS_OK || !data) return -1;
+        if (vfs_read_file(path, &data, &file.size) != VFS_OK || !data) {
+            for (int i = 0; i < 3; i++) path[n - 3 + i] = "kex"[i];   /* KolibriOS */
+            if (vfs_read_file(path, &data, &file.size) != VFS_OK || !data) return -1;
+        }
         file.data = data;
         m = &file;
     }
@@ -466,11 +551,21 @@ static int spawn(const char *name, const char *arg) {
     pages_free(i);
 
     uint64_t *pml4 = page_alloc(i);
-    int ok = pml4 && load_elf(p, i, pml4, m) == 0;
+    p->kos = m->size > 8 && m->data[0] == 'M' && m->data[1] == 'E' && m->data[2] == 'N';
+    int ok;
+    if (p->kos) {
+        char path[32] = "/bin/";
+        for (int k = 0; k < 15 && name[k]; k++) path[5 + k] = name[k];
+        uint32_t entry = 0, stack = 0;
+        ok = pml4 && !kolibri_load(i, pml4, m->data, m->size, path, arg, &entry, &stack);
+        p->entry = entry;
+        p->kstack = stack;
+        p->img_size = 0;
+    } else ok = pml4 && load_elf(p, i, pml4, m) == 0;
     for (int k = 0; ok && k < STACK_PAGES; k++)
         ok = map_page(i, pml4, STACK_BASE + k * PAGE) != 0;
     if (ok) {
-        pml4[0] = ((const uint64_t *)kernel_cr3)[0];
+        if (!p->kos) pml4[0] = ((const uint64_t *)kernel_cr3)[0];
         int k = 0;
         for (; k < 15 && name[k]; k++) p->name[k] = name[k];
         p->name[k] = 0;

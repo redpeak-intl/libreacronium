@@ -1,4 +1,4 @@
-[![GPLv3 License](https://img.shields.io/badge/License-GPL%20v3-yellow.svg)](https://www.gnu.org/licenses/gpl-3.0.txt)
+[![GPLv2+ License](https://img.shields.io/badge/License-GPL%20v2+-yellow.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt)
 ![Repo Stars](https://img.shields.io/github/stars/redpeak-intl/libreacronium)
 ![Repo Forks](https://img.shields.io/github/forks/redpeak-intl/libreacronium)
 ![Releases](https://img.shields.io/github/v/release/redpeak-intl/libreacronium)
@@ -172,6 +172,6 @@ branch, so APIs and internal interfaces may change.
 ## License
 
 This repository, including all of its contents, subprojects, modules and
-components, is licensed under the [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.txt)
+components, is licensed under the [GNU GPL v2 or later](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt)
 unless explicitly stated otherwise. Third-party libraries included in this
 repository may be subject to their own licenses.

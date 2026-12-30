@@ -23,7 +23,8 @@
 #include <stdint.h>
 
 #define MAX_HC    8
-#define MAX_HID   4
+#define MAX_HID   8
+#define MAX_HUB   8
 #define MAX_MSC   2
 #define MAX_PKT_TDS 32
 
@@ -68,6 +69,17 @@ struct usbdev_info {
     const char *kind;         /* keyboard/mouse/storage/vendor/? */
 };
 static struct usbdev_info usbdevs[MAX_USBDEV];
+
+/* port устройства за хабом = (port хаба + 1) * 16 + номер порта хаба. */
+static struct hub { int used, hc, port, addr, ls, mps, ports; } hubs[MAX_HUB];
+
+static int under(int k, int root) {
+    for (;;) {
+        if (k == root) return 1;
+        if (k < 16) return 0;
+        k = k / 16 - 1;
+    }
+}
 
 static uint16_t io[MAX_HC];
 static int hc_count, next_addr[MAX_HC];
@@ -515,7 +527,7 @@ static int msc_attach(int hc, int port, int addr, int ls, int mps0, int iface,
 static void msc_detach(int hc, int port) {
     for (int i = 0; i < MAX_MSC; i++) {
         struct msc *m = &mscs[i];
-        if (m->used && m->hc == hc && m->port == port) {
+        if (m->used && m->hc == hc && under(m->port, port)) {
             m->online = 0;
             m->used = 0;
             m->blk.sector_count = 0;
@@ -546,7 +558,7 @@ static void dev_record(int hc, int port, int addr, int low,
 
 static void dev_detach(int hc, int port) {
     for (int i = 0; i < MAX_USBDEV; i++)
-        if (usbdevs[i].used && usbdevs[i].hc == hc && usbdevs[i].port == port)
+        if (usbdevs[i].used && usbdevs[i].hc == hc && under(usbdevs[i].port, port))
             usbdevs[i].used = 0;
 }
 
@@ -656,6 +668,8 @@ static void arm(int i) {
     qhs[h->hc][i].element = phys(&int_td[i]);
 }
 
+static void hub_attach(int hc, int port, int addr, int ls, int mps);
+
 static int enumerate(int hc, int port, int ls) {
     static uint8_t desc[256];
     if (control(hc, 0, ls, 8, 0x80, 6, 0x0100, 0, desc, 8)) return -1;
@@ -727,11 +741,77 @@ static int enumerate(int hc, int port, int ls) {
     }
     if (bulk_in && bulk_out) kind = "storage";
     if (kind[0] == '?' && saw_vendor) kind = "vendor";
+    if (dev_cls == 9) kind = "hub";
     dev_record(hc, port, addr, ls, vid, pid, (uint8_t)dev_cls, kind);
+    if (dev_cls == 9) { hub_attach(hc, port, addr, ls, mps); return 0; }
     if (bulk_in && bulk_out)
         return msc_attach(hc, port, addr, ls, mps, msc_iface,
                           bulk_in, mps_in, bulk_out, mps_out);
     return 0;
+}
+
+/* Убрать всё, что было на порту и за ним. */
+static void detach(int hc, int port) {
+    for (int i = 0; i < MAX_HID; i++)
+        if (hids[i].used && hids[i].hc == hc && under(hids[i].port, port)) {
+            qhs[hc][i].element = T_END;
+            hids[i].used = 0;
+        }
+    for (int i = 0; i < MAX_HUB; i++)
+        if (hubs[i].used && hubs[i].hc == hc && under(hubs[i].port, port))
+            hubs[i].used = 0;
+    msc_detach(hc, port);
+    dev_detach(hc, port);
+}
+
+/* ---- Хабы ---- */
+
+static int hub_req(struct hub *h, int type, int req, int value, int n, void *data, int len) {
+    return control(h->hc, h->addr, h->ls, h->mps, type, req, value, n, data, len);
+}
+
+static void hub_port(struct hub *h, int n, int first) {
+    static uint8_t st[4];
+    if (hub_req(h, 0xA3, 0, 0, n, st, 4)) return;
+    int status = st[0] | st[1] << 8, change = st[2] | st[3] << 8;
+    if (!first && !(change & 1)) return;
+    int key_ = (h->port + 1) * 16 + n;
+    hub_req(h, 0x23, 1, 16, n, 0, 0);                 /* C_PORT_CONNECTION */
+    detach(h->hc, key_);
+    if (!(status & 1)) return;
+    usb_delay_ms(100);
+    if (hub_req(h, 0x23, 3, 4, n, 0, 0)) return;      /* PORT_RESET */
+    for (int t = 0; t < 20; t++) {
+        usb_delay_ms(20);
+        if (hub_req(h, 0xA3, 0, 0, n, st, 4)) return;
+        if (st[2] & 0x10) break;                      /* C_PORT_RESET */
+    }
+    hub_req(h, 0x23, 1, 20, n, 0, 0);
+    usb_delay_ms(20);
+    if (!hub_req(h, 0xA3, 0, 0, n, st, 4) && (st[0] & 2))
+        enumerate(h->hc, key_, !!(st[1] & 2));
+}
+
+static void hub_attach(int hc, int port, int addr, int ls, int mps) {
+    static uint8_t d[8];
+    int i = 0;
+    while (i < MAX_HUB && hubs[i].used) i++;
+    if (i == MAX_HUB || port >= 16 * 16 * 16) return; /* не глубже спецификации */
+    struct hub *h = &hubs[i];
+    *h = (struct hub){ .used = 1, .hc = hc, .port = port, .addr = addr, .ls = ls, .mps = mps };
+    if (hub_req(h, 0xA0, 6, 0x2900, 0, d, 8)) { h->used = 0; return; }
+    h->ports = d[2] > 15 ? 15 : d[2];
+    int good = d[5] * 2;
+    serial_write("usb: hub\n");
+    for (int n = 1; n <= h->ports; n++) hub_req(h, 0x23, 3, 8, n, 0, 0); /* PORT_POWER */
+    usb_delay_ms(good + 100);
+    for (int n = 1; n <= h->ports && h->used; n++) hub_port(h, n, 1);
+}
+
+static void check_hubs(void) {
+    for (int i = 0; i < MAX_HUB; i++)
+        for (int n = 1; hubs[i].used && n <= hubs[i].ports; n++)
+            hub_port(&hubs[i], n, 0);
 }
 
 static void check_port(int hc, int port, int first) {
@@ -739,13 +819,7 @@ static void check_port(int hc, int port, int first) {
     uint16_t s = inw_(reg);
     if (!first && !(s & 0x02)) return;          /* ничего не изменилось */
 
-    for (int i = 0; i < MAX_HID; i++)
-        if (hids[i].used && hids[i].hc == hc && hids[i].port == port) {
-            qhs[hc][i].element = T_END;
-            hids[i].used = 0;
-        }
-    msc_detach(hc, port);
-    dev_detach(hc, port);
+    detach(hc, port);
     outw_(reg, 0x0A);                           /* сбросить флаги изменений */
     if (!(s & 0x01)) return;
 
@@ -901,6 +975,7 @@ static void usb_task(void *arg) {
         if (tick % 50 == 0)
             for (int c = 0; c < hc_count; c++)
                 for (int p = 0; p < 2; p++) check_port(c, p, 0);
+        if (tick % 50 == 25) check_hubs();
         sched_sleep_ms(10);
     }
 }

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /**
  * @file i915.c
  * @brief Минимальный нативный драйвер Intel i915 для GM965/GL960 (GMA X3100).
@@ -29,8 +29,12 @@
  *   DSPLINOFF       — 0x70184 / 0x71184 (линейное смещение внутри поверхности).
  */
 #include "i915.h"
+#include "i915_native.h"
+#include "../idt/idt.h"
 #include "../drivers/pci.h"
 #include "../serial.h"
+#include "../video/video.h"
+#include "gfx.h"
 
 #define PCI_VENDOR_INTEL 0x8086
 
@@ -256,4 +260,89 @@ int i915_probe(struct i915_fb *out) {
 
     log_str("i915: no suitable active display plane, using Multiboot framebuffer\n");
     return 0;
+}
+
+static void show(const char *name, uint32_t a) {
+    print_string(name);
+    print_dec((int)a);
+}
+
+static const char *native_status = "not requested";
+
+static void delay_ms(uint32_t ms) {             /* таймера ещё нет */
+    for (uint32_t i = 0; i < ms * 1000; i++) read_port(0x80);
+}
+
+int i915_native(struct i915_fb *out) {
+    pci_device_t dev;
+    if (pci_find_device(PCI_VENDOR_INTEL, 0x2A02, &dev) &&
+        pci_find_device(PCI_VENDOR_INTEL, 0x2A12, &dev)) {
+        native_status = "no GM965";
+        return 0;
+    }
+    uint64_t mmio = pci_bar_addr(&dev, 0), gmadr = pci_bar_addr(&dev, 2);
+    if (!mmio || !gmadr || mmio >= 0xFFF00000u || gmadr >= 0xF0000000u) {
+        native_status = "bad BARs";
+        return 0;
+    }
+    pci_enable_mmio_busmaster(&dev);
+    unsigned gms = (pci_config_read16(dev.bus, dev.slot, dev.func, IGD_GGC_OFFSET) >> 4) & 0xF;
+    uint32_t size = gms < sizeof(stolen_mb) / sizeof(stolen_mb[0]) ? (uint32_t)stolen_mb[gms] << 20 : 0;
+    uint32_t base = pci_config_read32(dev.bus, dev.slot, dev.func, IGD_DSM_OFFSET) & IGD_DSM_MASK;
+
+    struct i915_mode m;
+    const char *err = i915_native_program((volatile uint32_t *)(uintptr_t)mmio,
+        (volatile uint32_t *)(uintptr_t)(mmio + GTT_MMIO_OFFSET), base, size, delay_ms, &m);
+    native_status = err ? err : "switched";
+    log_str("i915: native mode: "); log_str(native_status); serial_write_char('\n');
+    if (err) return 0;
+    out->addr = (uint8_t *)(uintptr_t)(gmadr + m.surf);
+    out->pitch = m.stride;
+    out->width = m.width;
+    out->height = m.height;
+    out->gtt_offset = m.surf;
+    return 1;
+}
+
+/* Команда shell `gpu`: только читает регистры, ничего не меняет. */
+void gpu_info(void) {
+    struct ac_fb now;
+    gfx_size(&now);
+    print_string("screen: ");
+    print_string(gfx_driver());
+    show(" ", now.width);
+    show("x", now.height);
+    print_string("\nnative mode: ");
+    print_string(native_status);
+    print_string("\n");
+    for (int b = 0; b < 256; b++)
+        for (int s = 0; s < 32; s++) {
+            uint32_t id = pci_config_read32(b, s, 0, 0);
+            if ((id & 0xFFFF) == 0xFFFF || (pci_config_read32(b, s, 0, 8) >> 24) != 3) continue;
+            print_string("gpu: ");
+            print_hex(id & 0xFFFF);
+            print_string(":");
+            print_hex(id >> 16);
+            print_string("\n");
+            if ((id & 0xFFFF) != PCI_VENDOR_INTEL || !is_gm965_id(id >> 16)) continue;
+            uint32_t bar = pci_config_read32(b, s, 0, 0x10) & ~0xFu;
+            if (!bar) continue;
+            volatile uint32_t *r = (volatile uint32_t *)(uintptr_t)bar;
+            for (int p = 0; p < 2; p++) {
+                uint32_t base = p ? 0x61000 : 0x60000;
+                if (!(r[(p ? PIPECONF_B : PIPECONF_A) / 4] & PIPECONF_ENABLE)) continue;
+                uint32_t src = r[(p ? PIPESRC_B : PIPESRC_A) / 4];
+                show("  pipe ", p);
+                show(": panel ", (r[base / 4] & 0x1FFF) + 1);          /* HTOTAL: active */
+                show("x", (r[(base + 0xC) / 4] & 0x1FFF) + 1);         /* VTOTAL: active */
+                show(", picture ", ((src >> 16) & 0xFFF) + 1);
+                show("x", (src & 0xFFF) + 1);
+                print_string("\n");
+            }
+            print_string("  panel fitter ");
+            print_hex(r[0x61230 / 4]);
+            print_string(", LVDS ");
+            print_hex(r[0x61180 / 4]);
+            print_string("\n");
+        }
 }

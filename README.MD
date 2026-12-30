@@ -1,4 +1,4 @@
-[![GPLv3 License](https://img.shields.io/badge/License-GPL%20v3-yellow.svg)](https://www.gnu.org/licenses/gpl-3.0.txt)
+[![GPLv2+ License](https://img.shields.io/badge/License-GPL%20v2+-yellow.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt)
 ![Repo Stars](https://img.shields.io/github/stars/redpeak-intl/libreacronium)
 ![Repo Forks](https://img.shields.io/github/forks/redpeak-intl/libreacronium)
 ![Releases](https://img.shields.io/github/v/release/redpeak-intl/libreacronium)
@@ -172,6 +172,6 @@ modules/         исходники загружаемых модулей (.ko)
 ## Лицензия
 
 Этот репозиторий, включая все его содержимое, подпроекты, модули и компоненты,
-лицензирован в соответствии с [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.txt),
+лицензирован в соответствии с [GNU GPL v2+](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt),
 если явно не указано иное. Сторонние библиотеки, включённые в этот репозиторий,
 могут подчиняться их собственным лицензиям.

@@ -82,10 +82,17 @@ USERSPACE ?=
 BOOT_MODULES ?=
 
 # Общие пути включения для исходников ядра (относительно корня проекта).
-KINCLUDES := -Iinclude -Isrc/kernel -Isrc/kernel/net \
+# Протокол Z11 нужен слою совместимости с KolibriOS.
+ZSERVER_PROTO ?= ../zserver/lib
+KINCLUDES := -Iinclude -I$(ZSERVER_PROTO) -Isrc/kernel -Isrc/kernel/net \
              -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port \
              -Isrc/kernel/linuxkpi/include
 CFLAGS += $(KINCLUDES)
+# Оптимизация. Ключи после -O2 запрещают преобразования, опасные для ядра:
+# вольное приведение указателей, выкидывание проверок на NULL и замену
+# циклов на вызовы memset/memcpy (в том числе внутри них самих).
+CFLAGS += -O2 -fno-strict-aliasing -fno-delete-null-pointer-checks \
+          -fno-tree-loop-distribute-patterns
 
 LDFLAGS := -m $(LDFORMAT) -T $(LINKER)
 
@@ -93,7 +100,7 @@ LDFLAGS := -m $(LDFORMAT) -T $(LINKER)
 # GRUB_DIR — каталог BIOS-модулей GRUB (boot_hybrid.img, cdboot.img, *.mod).
 GRUB_DIR ?= /usr/lib64/grub/i386-pc
 GRUB_MODULES := biosdisk iso9660 part_msdos part_gpt search search_label \
-                configfile normal multiboot echo test ls cat vbe reboot halt
+                configfile normal multiboot echo test ls cat vbe reboot halt gzio
 ISO := acronium-$(ARCH).iso
 
 # Устройства QEMU: e1000 в пользовательской сети (DHCP-сервер slirp) и
@@ -111,6 +118,7 @@ C_SOURCES = $(wildcard src/kernel/*.c) \
             $(wildcard src/kernel/video/*.c) \
             $(wildcard src/kernel/gfx/*.c) \
             $(wildcard src/kernel/proc/*.c) \
+            $(wildcard src/kernel/compat/*.c) \
             $(wildcard src/kernel/idt/*.c) \
             $(wildcard src/kernel/drivers/*.c) \
             $(wildcard src/kernel/memory/*.c) \
@@ -165,11 +173,11 @@ iso: $(KERNEL)
 	@rm -rf $(BUILDDIR)/iso
 	@mkdir -p $(BUILDDIR)/iso/boot/grub
 	@cp $(KERNEL) $(BUILDDIR)/iso/boot/
-	@printf 'set timeout=0\nmenuentry "libreacronium $(ARCH)" {\n    multiboot /boot/%s\n    boot\n}\n' "$(KERNEL)" > $(BUILDDIR)/iso/boot/grub/grub.cfg
+	@printf 'set timeout=0\nmenuentry "libreacronium $(ARCH)" {\n    multiboot /boot/%s $(CMDLINE)\n    boot\n}\n' "$(KERNEL)" > $(BUILDDIR)/iso/boot/grub/grub.cfg
 	@for f in $(USERSPACE); do n=$$(basename $$f .elf); cp $$f $(BUILDDIR)/iso/boot/; \
 	    sed -i "s|^    boot$$|    module /boot/$$n.elf $$n\n    boot|" $(BUILDDIR)/iso/boot/grub/grub.cfg; done
 	@for m in $(BOOT_MODULES); do f=$${m%%:*}; n=$${m##*:}; b=$$(basename $$f); \
-	    cp $$f $(BUILDDIR)/iso/boot/$$b; \
+	    gzip -9 -n -c $$f > $(BUILDDIR)/iso/boot/$$b; \
 	    sed -i "s|^    boot$$|    module /boot/$$b $$n\n    boot|" $(BUILDDIR)/iso/boot/grub/grub.cfg; done
 	@cp $(GRUB_DIR)/*.mod $(GRUB_DIR)/*.lst $(BUILDDIR)/iso/boot/grub/ 2>/dev/null || true
 	@grub-mkimage -O i386-pc -p /boot/grub -o $(BUILDDIR)/core.img $(GRUB_MODULES)

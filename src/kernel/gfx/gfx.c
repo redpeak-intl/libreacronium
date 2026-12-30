@@ -8,6 +8,7 @@
 #include "gfx.h"
 #include "i915.h"
 #include "font8x16.h"
+#include "../drivers/pci.h"
 #include "../video/video.h"
 #include "../idt/idt.h"
 #include "../sched/sched.h"
@@ -35,6 +36,39 @@ static const uint32_t palette[16] = {
     0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF
 };
 
+/* Без этого framebuffer некэшируемый и каждая точка идёт по шине отдельно.
+ * PAT[1] = write-combining, бит PWT на 2-МиБ страницах экрана. */
+static void fb_write_combine(uint64_t base, uint64_t size) {
+#ifdef __x86_64__
+    uint32_t lo, hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0x277));
+    lo = (lo & ~0xFF00u) | 0x0100u;
+    __asm__ volatile("wbinvd; wrmsr" : : "c"(0x277), "a"(lo), "d"(hi));
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    const uint64_t *pml4 = (const uint64_t *)(uintptr_t)(cr3 & ~0xFFFULL);
+    const uint64_t *pdpt = (const uint64_t *)(uintptr_t)(pml4[0] & ~0xFFFULL);
+    for (uint64_t a = base & ~0x1FFFFFULL; a < base + size && a < (4ULL << 30); a += 0x200000) {
+        uint64_t *pd = (uint64_t *)(uintptr_t)(pdpt[a >> 30] & ~0xFFFULL);
+        pd[(a >> 21) & 511] |= 1u << 3;
+    }
+    __asm__ volatile("mov %0, %%cr3; wbinvd" : : "r"(cr3) : "memory");
+#else
+    (void)base; (void)size;
+#endif
+}
+
+/* Есть ли слово word в командной строке ядра. */
+static int boot_option(const struct mb_info *mb, const char *word) {
+    if (!(mb->flags & (1u << 2))) return 0;
+    for (const char *s = (const char *)(uintptr_t)mb->unused[3]; *s; s++) {
+        int i = 0;
+        while (word[i] && s[i] == word[i]) i++;
+        if (!word[i]) return 1;
+    }
+    return 0;
+}
+
 int gfx_init(uint32_t magic, uint32_t mbi_addr) {
     const struct mb_info *mb = (const struct mb_info *)(uintptr_t)mbi_addr;
     struct i915_fb igpu;
@@ -53,7 +87,19 @@ int gfx_init(uint32_t magic, uint32_t mbi_addr) {
         mx = width / 2;
         my = height / 2;
         fb_driver = "VBE";
+        if (!boot_option(mb, "nonative") && i915_native(&igpu) &&
+            igpu.width <= MAX_W && igpu.height <= MAX_H) {
+            fb = igpu.addr;
+            pitch = igpu.pitch;
+            width = igpu.width;
+            height = igpu.height;
+            mx = width / 2;
+            my = height / 2;
+            fb_driver = "i915 native";
+            for (uint32_t i = 0; i < pitch / 4 * height; i++) ((volatile uint32_t *)fb)[i] = 0;
+        }
         VIDEO_MEMORY = text;
+        fb_write_combine((uint64_t)(uintptr_t)fb, (uint64_t)pitch * height);
         serial_write("gfx: multiboot framebuffer OK\n");
         return 1;
     }
@@ -110,9 +156,48 @@ int gfx_claim(void) {
 
 void gfx_release(void) { claimed = 0; tty = 0; dirty = 1; }
 
+uint32_t gfx_fb_address(void) { return (uint32_t)(uintptr_t)fb; }
+
 void gfx_size(struct ac_fb *out) { out->width = width; out->height = height; }
 
 const char *gfx_driver(void) { return fb_driver; }
+
+static void dispi(uint16_t index, uint16_t value) {
+    __asm__ volatile("outw %0, %1" : : "a"(index), "Nd"((uint16_t)0x1CE));
+    __asm__ volatile("outw %0, %1" : : "a"(value), "Nd"((uint16_t)0x1CF));
+}
+static uint16_t dispi_read(uint16_t index) {
+    uint16_t v;
+    __asm__ volatile("outw %0, %1" : : "a"(index), "Nd"((uint16_t)0x1CE));
+    __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"((uint16_t)0x1CF));
+    return v;
+}
+
+int gfx_can_set_mode(void) {
+    pci_device_t d;
+    if (!fb || (pci_find_device(0x1234, 0x1111, &d) && pci_find_device(0x80EE, 0xBEEF, &d)))
+        return 0;
+    /* экран должен принадлежать именно этому адаптеру */
+    return (uint32_t)(uintptr_t)fb == (d.bar[0] & ~0xFu) && dispi_read(0) >= 0xB0C0;
+}
+
+int gfx_set_mode(int w, int h) {
+    uint32_t vram = (uint32_t)dispi_read(0xA) << 16;
+    if (!vram) vram = 16u << 20;
+    if (!gfx_can_set_mode() || w < 640 || h < 400 || w > MAX_W || h > MAX_H || (w & 7) ||
+        (uint32_t)w * h * 4 > vram)
+        return -1;
+    uint32_t flags = sched_irq_save();
+    dispi(4, 0);
+    dispi(1, w); dispi(2, h); dispi(3, 32);
+    dispi(4, 0x41);                          /* включить, линейный буфер */
+    width = w; height = h; pitch = w * 4;
+    if (mx >= w) mx = w - 1;
+    if (my >= h) my = h - 1;
+    dirty = 1;
+    sched_irq_restore(flags);
+    return 0;
+}
 
 void gfx_present(const uint32_t *pix) {
     if (tty) return;
@@ -141,12 +226,15 @@ void gfx_console(char *out) {
     for (unsigned i = 0; i < sizeof(text); i++) out[i] = text[i];
 }
 
-/* Текстовая консоль ядра: tty, а также пока нет дисплей-сервера. */
-static void render(void) {
+/* Текстовая консоль ядра: tty, а также пока нет дисплей-сервера.
+ * Перерисовываются строки развёртки от first до last-1 (из 400). */
+static void render_rows(int first, int last) {
     int k = width / 640 < height / 400 ? width / 640 : height / 400;
     if (k < 1) k = 1;
     int ox = ((int)width - 640 * k) / 2, oy = ((int)height - 400 * k) / 2;
-    for (uint32_t y = 0; y < height; y++) {
+    uint32_t y0 = first <= 0 ? 0 : (uint32_t)(oy + first * k);
+    uint32_t y1 = last >= 400 ? height : (uint32_t)(oy + last * k);
+    for (uint32_t y = y0; y < y1 && y < height; y++) {
         volatile uint32_t *dst = (volatile uint32_t *)(fb + y * pitch);
         for (uint32_t x = 0; x < width; x++) {
             int cx = (int)x - ox, cy = (int)y - oy;
@@ -162,13 +250,26 @@ static void render(void) {
     }
 }
 
+static void render(void) { render_rows(0, 400); }
+
 /* Отрисовать теневой буфер немедленно. До запуска планировщика задача gfx не
    работает, поэтому экран остаётся чёрным; этот вызов показывает уже
    напечатанные сообщения (и прогресс длинной инициализации). */
 void gfx_flush(void) {
+    static char shown[sizeof(text)];
+    static int started;
     if (!fb) return;
     dirty = 0;
-    render();
+    int first = 25, last = 0;
+    for (unsigned i = 0; i < sizeof(text); i++)
+        if (shown[i] != text[i]) {
+            int row = (int)(i / 160);
+            if (row < first) first = row;
+            if (row + 1 > last) last = row + 1;
+            shown[i] = text[i];
+        }
+    if (!started) { started = 1; render(); }
+    else if (first < last) render_rows(first * 16, last * 16);
 }
 
 void gfx_mouse_move(int dx, int dy, int btn, int wheel) {

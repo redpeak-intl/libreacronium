@@ -3,7 +3,11 @@
  * @brief Простейший командный интерпретатор ядра libreacronium.
  */
 
+#include "drivers/acpi.h"
+#include "drivers/cputemp.h"
+#include "drivers/hda.h"
 #include "shell.h"
+#include "gfx/i915.h"
 #include "console.h"
 #include "video/video.h"
 #include "memory/memory.h"
@@ -159,8 +163,8 @@ static const char *shell_command_names[] = {
     "lspci", "dmesg", "lsmod", "modinfo", "insmod", "modprobe", "rmmod",
     "ls", "cd", "pwd", "cat", "hexdump", "mkdir", "rm", "cp", "mv",
     "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp", "wpa",
-    "usb", "blocks",
-    "sched", "run", "reboot", "panic",
+    "usb", "blocks", "gpu",
+    "sched", "run", "reboot", "poweroff", "temp", "beep", "play", "panic",
     (const char *)0
 };
 
@@ -257,6 +261,10 @@ static void shell_print_help(void) {
     console_println("  run NAME  - run a userspace program (GFX, x86_64)");
         console_println("  sched     - list kernel tasks");
     console_println("  reboot    - reboot the machine");
+        console_println("  poweroff  - turn the machine off (ACPI)");
+        console_println("  temp      - CPU temperature");
+        console_println("  beep      - test tone (HD Audio)");
+        console_println("  play F    - play a WAV file");
     console_println("  panic     - trigger kernel panic");
 }
 
@@ -486,6 +494,8 @@ void shell_execute(const char *cmd) {
         console_println("wifi: RTL8811CU driver is not implemented yet");
     } else if (str_eq(cmd, "usb")) {
         usb_list_devices();
+    } else if (str_eq(cmd, "gpu")) {
+        gpu_info();
     } else if (str_eq(cmd, "blocks")) {
         block_dump_info();
     } else if (str_eq(cmd, "ifconfig")) {
@@ -520,6 +530,34 @@ void shell_execute(const char *cmd) {
         /* Если сброс не сработал — уходим в плотный halt. */
         for (;;) {
             __asm__ volatile("cli; hlt");
+        }
+    } else if (str_eq(cmd, "poweroff")) {
+        console_println("Powering off...");
+        acpi_poweroff();
+        console_println("poweroff: ACPI power off failed");
+    } else if (str_eq(cmd, "temp")) {
+        int approx, t = cpu_temperature(&approx);
+        if (t < 0) console_println("temp: no supported CPU sensor");
+        else {
+            char s[8] = { 0 };
+            int i = 0;
+            if (t >= 100) s[i++] = '0' + t / 100;
+            if (t >= 10) s[i++] = '0' + t / 10 % 10;
+            s[i] = '0' + t % 10;
+            console_print(approx ? "CPU: about " : "CPU: ");
+            console_print(s);
+            console_println(" C");
+        }
+    } else if (str_eq(cmd, "beep")) {
+        if (hda_beep(880, 500)) console_println("beep: no HD Audio output");
+    } else if (parse_cmd(cmd, "play", &arg)) {
+        void *data = 0;
+        uint32_t len = 0;
+        if (vfs_read_file(arg, &data, &len)) console_println("play: cannot read file");
+        else {
+            if (hda_play_wav(data, len))
+                console_println("play: need 16-bit PCM WAV 44.1/48 kHz and HD Audio");
+            kfree(data);
         }
     } else if (str_eq(cmd, "panic")) {
         kernel_panic("Manual panic triggered from shell.\n");
