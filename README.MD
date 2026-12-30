@@ -4,6 +4,7 @@
 ![Releases](https://img.shields.io/github/v/release/redpeak-intl/libreacronium)
 
 <h3 align="center">LibreAcronium</h3>
+<h3 align="center">Уважаемое сообщество! REDPEAK Software поздравляет всех с наступающим Новым Годом. Желаем вам всех благ и хорошего кода в грядущем 2027 году! Релиз версии ядра LibreAcronium 27.01.0 будет выпущен 1 января 2027 года. Еще раз с наступающим !! 💪🥳🎄</h3>
 
 <h3 align="center">
   <img width="800" style="border-radius:5px;" alt="screenshot" src="screenshots/09.12-stable.png">
