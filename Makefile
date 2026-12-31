@@ -84,7 +84,8 @@ BOOT_MODULES ?=
 # Общие пути включения для исходников ядра (относительно корня проекта).
 # Протокол Z11 нужен слою совместимости с KolibriOS.
 ZSERVER_PROTO ?= ../zserver/lib
-KINCLUDES := -Iinclude -I$(ZSERVER_PROTO) -Isrc/kernel -Isrc/kernel/net \
+# Запасная копия протокола: ядро собирается и без соседнего zserver.
+KINCLUDES := -Iinclude -I$(ZSERVER_PROTO) -Iinclude/z11 -Isrc/kernel -Isrc/kernel/net \
              -Isrc/kernel/net/lwip/include -Isrc/kernel/net/lwip/port \
              -Isrc/kernel/linuxkpi/include
 CFLAGS += $(KINCLUDES)
