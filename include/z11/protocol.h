@@ -2,7 +2,7 @@
 /* Протокол Z11: struct ac_msg, type = одно из значений ниже. */
 #ifndef Z_PROTOCOL_H
 #define Z_PROTOCOL_H
-#define ZSERVER_VERSION "0.3.3-stable"
+#define ZSERVER_VERSION "0.4.0-dev"
 enum {
     ZP_CREATE = 16,  /* клиент: arg = {w, h}, text = заголовок */
     ZP_FILL,         /* клиент: arg = {x, y, w, h, цвет} */
@@ -18,7 +18,7 @@ enum {
     ZP_DISPLAY_STATE,/* сервер: arg = {ширина, высота, масштаб, цвет, смена режима} */
     ZP_PRESENT       /* ядро за программу KolibriOS: забрать кадр SYS_SURFACE_READ */
 };
-enum { ZPD_QUERY, ZPD_MODE, ZPD_SCALE, ZPD_COLOR };
+enum { ZPD_QUERY, ZPD_MODE, ZPD_SCALE, ZPD_COLOR, ZPD_ANIM };
 #define ZP_MAX_W 640
 #define ZP_MAX_H 520
 #endif
