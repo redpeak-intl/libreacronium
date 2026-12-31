@@ -47,6 +47,7 @@
 #define ENOTSOCK 88
 #define EADDRINUSE 98
 #define ENOTCONN 107
+#define EISCONN 106
 #define ECONNREFUSED 111
 
 #define O_ACCMODE 3
@@ -200,7 +201,9 @@ static int64_t do_mmap(struct lproc *l, int slot, uint64_t len, int flags, struc
     uint64_t va = l->map_next;
     struct shm *shared = f && f->type == F_SHM && (flags & 1) ? f->shm : 0;
     if (shared) {
-        if (off + len > ((shared->size + PAGE - 1) & ~(PAGE - 1))) return -EINVAL;
+        /* вычитанием, а не off + len: сумма переполняется */
+        uint64_t max = (shared->size + PAGE - 1) & ~(uint64_t)(PAGE - 1);
+        if (off > max || len > max - off) return -EINVAL;
         /* таблицы создаём через proc_map, потом подменяем страницу на общую */
         for (uint64_t o = 0; o < len; o += PAGE) {
             if (!proc_map(slot, (uint64_t *)l->cr3, va + o)) return -ENOMEM;
@@ -656,6 +659,8 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
             return 0;
         }
         if (!srv || !srv->listening || srv->pending == 4) return -ECONNREFUSED;
+        /* повторный connect оставил бы у старого партнёра висячий peer */
+        if (f->was_connected || f->listening) return -EISCONN;
         struct file *s = file_new(F_SOCK);
         if (!s) return -ENOMEM;
         pair(f, s);
@@ -714,6 +719,7 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
         return -EINVAL;
     case 77: if (!f || f->type != F_SHM) return -EINVAL; return shm_resize(f->shm, b);
     case 79: {
+        if (!b) return -EINVAL;
         if (!ok(a, b)) return -EFAULT;
         const char *w = vfs_getcwd();
         uint64_t i = 0;

@@ -27,7 +27,7 @@ ifeq ($(ARCH),x86_64)
   NASMFLAGS   := -f elf64 -g
   CFLAGS      := -m64 -c -ffreestanding -nostdlib -Wall -Wextra -g \
                  -mno-red-zone -mno-sse -mno-mmx -mno-avx -mno-80387 \
-                 -fno-pic -fno-pie -fno-stack-protector -mno-stack-arg-probe
+                 -fno-pic -fno-pie -fno-stack-protector -mno-stack-arg-probe -fcf-protection=none
   MODULE_CFLAGS := -m64 -c -ffreestanding -nostdlib -Wall -Wextra -O2 \
                  -mno-red-zone -mno-sse -mno-mmx -mno-avx -mno-80387 \
                  -fno-pic -fno-pie -fno-common -fno-stack-protector \
