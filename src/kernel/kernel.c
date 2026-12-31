@@ -60,6 +60,18 @@
      return fs;
  }
 
+/* Стандартные каталоги (FHS); существующие не трогаем. */
+static void make_hierarchy(void) {
+    static const char *const dirs[] = {
+        "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/media", "/mnt", "/opt",
+        "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/usr/bin",
+        "/usr/include", "/usr/lib", "/usr/local", "/usr/sbin", "/usr/share",
+        "/var", "/var/cache", "/var/lib", "/var/log", "/var/spool", "/var/tmp",
+    };
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
+        vfs_mkdir(dirs[i]);
+}
+
  /**
   * @brief Точка входа в ядро операционной системы
   */
@@ -134,6 +146,7 @@
      if (rootfs) {
          vfs_mount("/", rootfs);
          print_string("rootfs: mounted\n");
+         make_hierarchy();
      } else {
          print_string("rootfs: not found\n");
      }

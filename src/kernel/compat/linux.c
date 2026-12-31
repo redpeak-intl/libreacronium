@@ -14,6 +14,8 @@
 #include "kolibri.h"                 /* proc_map, proc_page, proc_exit */
 #include "../memory/memory.h"
 #include "../fs/vfs.h"
+#include "../fs/devfs.h"
+#include "../drivers/keyboard.h"
 #include "../sched/sched.h"
 #include "../video/video.h"
 
@@ -58,7 +60,7 @@
 #define O_APPEND  02000
 #define O_NONBLOCK 04000
 
-enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB, F_DIR };
+enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB, F_DIR, F_DEV };
 
 struct shm { int refs; uint32_t size; void *page[SHM_PAGES]; };
 
@@ -72,6 +74,7 @@ struct file {
     struct file *peer, *backlog[4], *passed[8];
     int listening, pending, npassed, was_connected;
     struct shm *shm;
+    int dev, minor;
 };
 
 struct map { uint64_t va; uint32_t pages; struct shm *shm; };
@@ -294,12 +297,25 @@ static int fd_give(struct lproc *l, struct file *f) {
 }
 
 static int64_t do_open(struct lproc *l, const char *path, int flags) {
-    const char *fbdev = "/dev/fb0";
-    int k = 0;
-    while (fbdev[k] && path[k] == fbdev[k]) k++;
-    if (!fbdev[k] && !path[k]) {
-        struct file *fb = file_new(F_FB);
-        return fb ? fd_give(l, fb) : -EMFILE;
+    char abs[VFS_PATH_MAX];
+    int i = 0;
+    if (path[0] != '/') {                            /* относительно cwd */
+        const char *w = vfs_getcwd();
+        while (w[i] && i < VFS_PATH_MAX - 2) { abs[i] = w[i]; i++; }
+        if (i > 1) abs[i++] = '/';
+    }
+    for (int k = 0; path[k] && i < VFS_PATH_MAX - 1; k++) abs[i++] = path[k];
+    abs[i] = 0;
+    const char *name = devfs_name(abs);
+    if (name && name[0]) {
+        int minor, type = devfs_lookup(name, &minor);
+        if (!type) return -ENOENT;
+        struct file *x = file_new(type == DEV_FB ? F_FB : type == DEV_TTY ? F_CONSOLE : F_DEV);
+        if (!x) return -EMFILE;
+        x->flags = flags;
+        x->dev = type;
+        x->minor = minor;
+        return fd_give(l, x);
     }
     struct vfs_node n;
     int exists = vfs_stat(path, &n) == VFS_OK;
@@ -308,8 +324,7 @@ static int64_t do_open(struct lproc *l, const char *path, int flags) {
     struct file *f = file_new(exists && n.is_dir ? F_DIR : F_DISK);
     if (!f) return -EMFILE;
     f->flags = flags;
-    int i = 0;
-    for (; i < 107 && path[i]; i++) f->path[i] = path[i];
+    for (i = 0; i < 107 && abs[i]; i++) f->path[i] = abs[i];
     if (f->type == F_DIR) return fd_give(l, f);
     if (exists && !(flags & O_TRUNC)) {
         void *d = 0;
@@ -346,6 +361,10 @@ static int64_t do_write(struct file *f, const uint8_t *src, uint32_t n) {
             print_string(line);
         }
         return n;
+    }
+    if (f->type == F_DEV) {
+        int w = devfs_write(f->dev, src, n);
+        return w >= 0 ? w : w == VFS_ENOSPC ? -28 : -EPERM;
     }
     if (f->type == F_FB) {
         int w = gfx_fb_write(f->pos, src, n);
@@ -410,9 +429,51 @@ static int64_t do_getdents(struct file *f, uint8_t *dst, uint32_t n) {
     return r < 0 ? -EIO : (int64_t)done;
 }
 
+/* Канонический режим: эхо, Backspace, строка по Enter, Ctrl+D — конец ввода. */
+static char tty_line[256];
+static uint32_t tty_len, tty_pos;
+
+static int64_t tty_read(struct file *f, uint8_t *dst, uint32_t n) {
+    if (!n) return 0;
+    while (tty_pos == tty_len) {
+        tty_pos = tty_len = 0;
+        for (;;) {
+            char c = keyboard_read();
+            if (!c) {
+                if (f->flags & O_NONBLOCK) return -EAGAIN;
+                sched_sleep_ms(10);
+                continue;
+            }
+            if (c == 4) {                            /* Ctrl+D */
+                if (!tty_len) return 0;
+                break;
+            }
+            if (c == '\b') {
+                if (tty_len) { tty_len--; print_string("\b"); }
+                continue;
+            }
+            if ((uint8_t)c < 32 && c != '\n' && c != '\t') continue;
+            if (c != '\n' && tty_len >= sizeof(tty_line) - 1) continue;
+            tty_line[tty_len++] = c;
+            char echo[2] = { c, 0 };
+            print_string(echo);
+            if (c == '\n') break;
+        }
+    }
+    uint32_t done = 0;
+    while (done < n && tty_pos < tty_len) dst[done++] = tty_line[tty_pos++];
+    return done;
+}
+
 static int64_t do_read(struct file *f, uint8_t *dst, uint32_t n) {
     if (f->type == F_DIR) return -21;
-    if (f->type == F_CONSOLE) return 0;              /* ввода пока нет */
+    if (f->type == F_CONSOLE) return tty_read(f, dst, n);
+    if (f->type == F_DEV) {
+        int r = devfs_read(f->dev, f->minor, f->pos, dst, n);
+        if (r < 0) return -EIO;
+        f->pos += r;
+        return r;
+    }
     if (f->type == F_PIPE || f->type == F_SOCK) {
         while (!ring_used(f) && n) {
             if (!f->peer) return f->was_connected ? 0 : -ENOTCONN;
@@ -559,12 +620,17 @@ static void fill_stat(uint64_t u, uint32_t mode, uint64_t size) {
     *(uint64_t *)U(u + 56) = PAGE;
 }
 
+static int is_dev(const char *p) {
+    const char *name = devfs_name(p);
+    return name && name[0];
+}
+
 static int64_t path_stat(uint64_t upath, uint64_t ust) {
     char path[108];
     struct vfs_node n;
     if (str_in(path, upath, sizeof(path)) || !ok(ust, 144)) return -EFAULT;
     if (vfs_stat(path, &n) != VFS_OK) return -ENOENT;
-    fill_stat(ust, n.is_dir ? 040755 : 0100755, n.size);
+    fill_stat(ust, n.is_dir ? 040755 : is_dev(path) ? 020666 : 0100755, n.size);
     return 0;
 }
 
@@ -611,7 +677,7 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
         return do_getdents(f, U(b), c);
     case 8: {
         if (!f) return -EBADF;
-        if (f->type != F_DISK && f->type != F_SHM) return -ESPIPE;
+        if (f->type != F_DISK && f->type != F_SHM && f->type != F_DEV) return -ESPIPE;
         int64_t pos = (int64_t)b + (c == 1 ? f->pos : c == 2 ? (f->type == F_SHM ? f->shm->size
                                                                 : f->size) : 0);
         if (c > 2 || pos < 0 || pos > (1 << 24)) return -EINVAL;
@@ -921,6 +987,7 @@ int linux_load(int slot, uint64_t *pml4, const uint8_t *data, uint32_t size,
     l->map_next = MAP_BASE;
     *(uint16_t *)(l->fpu + 0) = 0x037F;              /* FCW */
     *(uint32_t *)(l->fpu + 24) = 0x1F80;             /* MXCSR */
+    tty_len = tty_pos = 0;
     struct file *con = file_new(F_CONSOLE);
     if (!con) return -1;
     for (int i = 0; i < 3; i++) { l->fd[i] = con; con->refs++; }

@@ -5,6 +5,7 @@
 
 #include "vfs.h"
 #include "exfat.h"
+#include "devfs.h"
 #include "../memory/memory.h"
 #include "../video/video.h"
 #include "../sched/sched.h"
@@ -206,9 +207,17 @@ static const char *mnt_path(const char *path, char *abs) {
     return abs[4] ? abs + 5 : abs + 4;
 }
 
+/* Имя внутри /dev или 0. */
+static const char *dev_path(const char *path, char *abs) {
+    make_absolute(path, abs);
+    return devfs_name(abs);
+}
+
 int vfs_resolve(const char *path, struct vfs_node *out) {
     VFS_GUARD;
     char ext[VFS_PATH_MAX];
+    const char *dev = dev_path(path, ext);
+    if (dev) return devfs_stat(dev, out);
     const char *sub = mnt_path(path, ext);
     if (sub) return exfat_stat(sub, out);
     if (!g_root_fs) return VFS_ENOENT;
@@ -258,6 +267,8 @@ static int split_parent(const char *path, struct vfs_node *dir_out,
 int vfs_readdir(const char *path, uint32_t index, struct vfs_node *out) {
     VFS_GUARD;
     char ext[VFS_PATH_MAX];
+    const char *dev = dev_path(path, ext);
+    if (dev) return dev[0] ? VFS_ENOTDIR : devfs_readdir(index, out);
     const char *sub = mnt_path(path, ext);
     if (sub) return exfat_readdir(sub, index, out);
     struct vfs_node dir;
@@ -283,7 +294,9 @@ int vfs_list(const char *path) {
     if (r != VFS_OK) return r;
     if (!dir.is_dir) return VFS_ENOTDIR;
     char ext[VFS_PATH_MAX];
-    if (mnt_path(path && path[0] ? path : ".", ext)) {
+    const char *p0 = path && path[0] ? path : ".";
+    if (dev_path(p0, ext) || mnt_path(p0, ext)) {
+        make_absolute(p0, ext);
         struct vfs_node n;
         for (uint32_t i = 0; (r = vfs_readdir(ext, i, &n)) == 1; i++) {
             print_string(n.is_dir ? "[DIR]  " : "       ");
@@ -326,6 +339,12 @@ int vfs_read_file(const char *path, void **out_buf, uint32_t *out_len) {
     int r = vfs_resolve(path, &node);
     if (r != VFS_OK) return r;
     if (node.is_dir) return VFS_EISDIR;
+    char dp[VFS_PATH_MAX];
+    const char *dev = dev_path(path, dp);
+    if (dev) {                       /* потоки бесконечны: целиком читается только null */
+        int minor;
+        if (devfs_lookup(dev, &minor) != DEV_NULL) return VFS_EINVAL;
+    }
 
     if (node.size == 0) {
         *out_buf = (void *)0;
@@ -361,6 +380,11 @@ int vfs_read_file(const char *path, void **out_buf, uint32_t *out_len) {
 int vfs_write_file(const char *path, const void *buf, uint32_t len, int create) {
     VFS_GUARD;
     char ext[VFS_PATH_MAX];
+    const char *dev = dev_path(path, ext);
+    if (dev) {
+        int minor, type = devfs_lookup(dev, &minor);
+        return type ? devfs_write(type, buf, len) : VFS_EROFS;
+    }
     if (mnt_path(path, ext)) return VFS_EROFS;
     if (!g_root_fs) return VFS_ENOENT;
 
@@ -391,6 +415,8 @@ int vfs_write_file(const char *path, const void *buf, uint32_t len, int create) 
 int vfs_mkdir(const char *path) {
     VFS_GUARD;
     char ext[VFS_PATH_MAX];
+    const char *dev = dev_path(path, ext);
+    if (dev && dev[0]) return VFS_EROFS;       /* сам /dev — каталог на диске */
     if (mnt_path(path, ext)) return VFS_EROFS;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node dir;
@@ -406,6 +432,7 @@ int vfs_mkdir(const char *path) {
 int vfs_unlink(const char *path) {
     VFS_GUARD;
     char ext[VFS_PATH_MAX];
+    if (dev_path(path, ext)) return VFS_EROFS;
     if (mnt_path(path, ext)) return VFS_EROFS;
     if (!g_root_fs) return VFS_ENOENT;
     struct vfs_node node;
@@ -422,7 +449,7 @@ int vfs_chdir(const char *path) {
     make_absolute(path, abs);
 
     struct vfs_node node;
-    int r = resolve_abs(g_root_fs, abs, &node);
+    int r = vfs_resolve(abs, &node);
     if (r != VFS_OK) return r;
     if (!node.is_dir) return VFS_ENOTDIR;
 

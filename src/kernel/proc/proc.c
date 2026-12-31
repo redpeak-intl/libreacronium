@@ -90,6 +90,7 @@ static struct proc {
 static uint8_t pool[POOL_PAGES][PAGE] __attribute__((aligned(PAGE)));
 static uint8_t owner[POOL_PAGES];      /* 0 — свободна, иначе слот+1 */
 static struct proc *server;
+static struct proc *last_spawned;
 static int next_gen;
 static struct tss tss;
 static uint64_t gdt[9], kernel_cr3, kos_base;
@@ -603,12 +604,22 @@ static int spawn(const char *name, const char *arg) {
         if (p->task) p->task->cr3 = (uint64_t)pml4;
     }
     if (!ok || !p->task) pages_free(i);
+    else last_spawned = p;
     sched_irq_restore(flags);
     if (data) kfree(data);
     return ok && p->task ? 0 : -1;
 }
 
 /* "имя аргументы": имя до первого пробела, остальное уходит программе. */
+/* Ждать программу Linux, запущенную из tty: пока она жива, клавиатура её. */
+void proc_wait_last(void) {
+    struct proc *p = last_spawned;
+    last_spawned = 0;
+    if (!p || !p->lx) return;
+    int pid = p->pid;
+    while (p->pid == pid && p->task && p->task->state != TASK_DEAD) sched_sleep_ms(20);
+}
+
 int proc_run(const char *line) {
     char name[16];
     int n = 0;
@@ -622,5 +633,6 @@ int proc_run(const char *line) {
 void proc_init(void) {}
 int  proc_run(const char *name) { (void)name; return -1; }
 void proc_fault(const char *what) { (void)what; }
+void proc_wait_last(void) {}
 void proc_switch(uint64_t cr3, uint64_t rsp0) { (void)cr3; (void)rsp0; }
 #endif

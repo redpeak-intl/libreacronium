@@ -3,6 +3,7 @@
  * @brief Простейший командный интерпретатор ядра libreacronium.
  */
 
+#include "fs/devfs.h"
 #include "drivers/acpi.h"
 #include "drivers/cputemp.h"
 #include "drivers/hda.h"
@@ -163,7 +164,7 @@ static const char *shell_command_names[] = {
     "lspci", "dmesg", "lsmod", "modinfo", "insmod", "modprobe", "rmmod",
     "ls", "cd", "pwd", "cat", "hexdump", "mkdir", "rm", "cp", "mv",
     "write", "echo", "mount", "ifconfig", "netstat", "ping", "dhcp", "wpa",
-    "usb", "blocks", "gpu",
+    "usb", "blocks", "gpu", "losetup",
     "sched", "run", "reboot", "poweroff", "temp", "beep", "play", "panic",
     (const char *)0
 };
@@ -253,6 +254,7 @@ static void shell_print_help(void) {
     console_println("  write F T - create/overwrite file F with text T");
     console_println("  echo TEXT - print TEXT");
     console_println("  mount     - list mounted filesystems");
+    console_println("  losetup N F - attach file F to /dev/loopN (read-only)");
     console_println("  ifconfig  - show network interface");
     console_println("  netstat   - show network stats and tasks");
     console_println("  ping IP   - send ICMP echo: ping IP [count]");
@@ -504,6 +506,12 @@ void shell_execute(const char *cmd) {
         net_stat();
     } else if (parse_cmd(cmd, "run", &arg)) {
         if (proc_run(arg) != 0) console_println("run: no such program (GFX, x86_64)");
+        else proc_wait_last();
+    } else if (parse_cmd(cmd, "losetup", &arg)) {
+        /* losetup N PATH: /dev/loopN читает файл PATH */
+        if (arg[0] < '0' || arg[0] > '7' || arg[1] != ' ' ||
+            devfs_losetup(arg[0] - '0', arg + 2) != VFS_OK)
+            console_println("losetup: usage: losetup 0..7 FILE");
     } else if (str_eq(cmd, "sched")) {
         sched_dump();
     } else if (str_eq(cmd, "dhcp")) {

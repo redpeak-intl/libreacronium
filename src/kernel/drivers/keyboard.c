@@ -180,6 +180,12 @@ void keyboard_process_scancode(unsigned char keycode) {
         }
     }
 
+    /* Ctrl+D в tty: конец ввода. */
+    if (ctrl && (!grab_on || gfx_is_tty()) && keycode == 0x20) {
+        keyboard_push(4);
+        return;
+    }
+
     /* Расширенные (E0-префиксные) клавиши: стрелки, Right Alt и др. */
     if (keycode == KEY_EXTENDED) {
         e0_prefix = 1;
