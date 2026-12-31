@@ -12,6 +12,7 @@
 | 26.11.1-stable | :white_check_mark: |
 | 26.12.0-stable | :white_check_mark: |
 | 26.12.5          | :warning:  |
+| 27.01.0-stable | :white_check_mark: |
 
 
 ## Сообщить об уязвимости

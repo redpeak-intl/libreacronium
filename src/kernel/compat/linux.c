@@ -8,6 +8,7 @@
  * через sched_sleep_ms. Нет: fork/execve, потоков, сигналов.
  */
 #ifdef __x86_64__
+#include "acronium.h"
 #include "linux.h"
 #include "kolibri.h"                 /* proc_map, proc_page, proc_exit */
 #include "../memory/memory.h"
@@ -705,7 +706,7 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
     case 63: {
         if (!ok(a, 390)) return -EFAULT;
         zero(U(a), 390);
-        const char *v[] = { "LibreAcronium", "acronium", "26.12.5", "#1", "x86_64" };
+        const char *v[] = { "LibreAcronium", "acronium", AC_VERSION, "#1", "x86_64" };
         for (int i = 0; i < 5; i++)
             for (int k = 0; v[i][k]; k++) ((char *)U(a))[i * 65 + k] = v[i][k];
         return 0;

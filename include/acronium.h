@@ -3,7 +3,7 @@
 #ifndef ACRONIUM_UAPI_H
 #define ACRONIUM_UAPI_H
 
-#define AC_VERSION "26.12.5"
+#define AC_VERSION "27.01.0"
 
 enum {
     SYS_EXIT, SYS_SLEEP, SYS_LOG,
@@ -65,7 +65,7 @@ struct ac_msg   { int type, from, arg[5]; char text[40]; };
 
 /* Сведения о системе для приложений (SYS_SYSINFO). */
 struct ac_sysinfo {
-    char version[16];            /* версия ядра/ОС, "26.12.5" */
+    char version[16];            /* версия ядра/ОС, "27.01.0" */
     char arch[8];                /* "x86_64" */
     char cpu_vendor[16];         /* "GenuineIntel" */
     char cpu_brand[52];          /* модель процессора */
