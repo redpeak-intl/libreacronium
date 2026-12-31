@@ -1,4 +1,4 @@
-[![GPLv3 License](https://img.shields.io/badge/License-GPL%20v3-yellow.svg)](https://www.gnu.org/licenses/gpl-3.0.txt)
+[![GPLv2+ License](https://img.shields.io/badge/License-GPL%20v2+-yellow.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt)
 ![Repo Stars](https://img.shields.io/github/stars/redpeak-intl/libreacronium)
 ![Repo Forks](https://img.shields.io/github/forks/redpeak-intl/libreacronium)
 ![Releases](https://img.shields.io/github/v/release/redpeak-intl/libreacronium)
@@ -30,7 +30,7 @@ trying out new OS concepts.
 | Output | VGA text mode (80×25) with a Cyrillic character generator (CP866) + serial port (COM1) |
 | Logging | Kernel ring log — `klog` / `dmesg` |
 | Filesystem | VFS + FAT32 |
-| Disk | Block layer + ATA (PIO) |
+| Disk | Block layer + ATA (PIO) + AHCI (SATA) |
 | Scheduler | Simple round-robin task scheduler |
 | Networking | lwIP stack, e1000 driver, DHCP, ICMP (`ping`) |
 | Modules | Loadable `.ko` (relocatable ELF), symbol export, bundled modules `hello`, `world`, `8139too` |
@@ -149,7 +149,7 @@ src/
     drivers/     keyboard, PIT, PCI, e1000 (plus a drivers README)
     idt/         IDT and exception handlers
     memory/      PMM, heap, utilities
-    block/       block layer and ATA
+    block/       block layer, ATA and AHCI
     fs/          VFS and FAT32
     module/      .ko loader, ELF, symbol export
     linuxkpi/    Linux driver compatibility layer
@@ -172,6 +172,6 @@ branch, so APIs and internal interfaces may change.
 ## License
 
 This repository, including all of its contents, subprojects, modules and
-components, is licensed under the [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.txt)
+components, is licensed under the [GNU GPL v2 or later](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt)
 unless explicitly stated otherwise. Third-party libraries included in this
 repository may be subject to their own licenses.

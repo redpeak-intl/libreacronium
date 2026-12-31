@@ -1,4 +1,4 @@
-[![GPLv3 License](https://img.shields.io/badge/License-GPL%20v3-yellow.svg)](https://www.gnu.org/licenses/gpl-3.0.txt)
+[![GPLv2+ License](https://img.shields.io/badge/License-GPL%20v2+-yellow.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt)
 ![Repo Stars](https://img.shields.io/github/stars/redpeak-intl/libreacronium)
 ![Repo Forks](https://img.shields.io/github/forks/redpeak-intl/libreacronium)
 ![Releases](https://img.shields.io/github/v/release/redpeak-intl/libreacronium)
@@ -10,7 +10,7 @@
   <img width="800" style="border-radius:5px;" alt="screenshot" src="screenshots/09.12-stable.png">
 </h3>
 
-# LibreAcronium (codename speedster)
+# LibreAcronium (cn-speedster)
 
 **LibreAcronium** — экспериментальное ядро операционной системы для архитектуры x86
 (i686 и x86_64), написанное на C и ассемблере NASM. Проект создан для исследования
@@ -31,7 +31,7 @@
 | Вывод | VGA-текст (80×25) с кириллическим знакогенератором (CP866) + последовательный порт (COM1) |
 | Журнал | Кольцевой журнал ядра — `klog` / `dmesg` |
 | Файловая система | VFS + FAT32 |
-| Диск | Блочный слой + ATA (PIO) |
+| Диск | Блочный слой + ATA (PIO) + AHCI (SATA) |
 | Планировщик | Простой круговой (round-robin) планировщик задач |
 | Сеть | Стек lwIP, драйвер e1000, DHCP, ICMP (`ping`) |
 | Модули | Загружаемые `.ko` (relocatable ELF), экспорт символов, встроенные модули `hello`, `world`, `8139too` |
@@ -149,7 +149,7 @@ src/
     drivers/     клавиатура, PIT, PCI, e1000 (и README по драйверам)
     idt/         IDT и обработчики исключений
     memory/      PMM, куча, утилиты
-    block/       блочный слой и ATA
+    block/       блочный слой, ATA и AHCI
     fs/          VFS и FAT32
     module/      загрузчик .ko, ELF, экспорт символов
     linuxkpi/    слой совместимости с драйверами Linux
@@ -172,6 +172,6 @@ modules/         исходники загружаемых модулей (.ko)
 ## Лицензия
 
 Этот репозиторий, включая все его содержимое, подпроекты, модули и компоненты,
-лицензирован в соответствии с [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.txt),
+лицензирован в соответствии с [GNU GPL v2+](https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt),
 если явно не указано иное. Сторонние библиотеки, включённые в этот репозиторий,
 могут подчиняться их собственным лицензиям.

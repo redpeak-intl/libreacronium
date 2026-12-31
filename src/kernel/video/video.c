@@ -244,11 +244,15 @@ void print_string(const char* str) {
  * @note Цвета комбинируются в атрибут символа по формуле: (bg_color << 4) | fg_color
  * @note Поддерживает перенос строки ('\n') и автоматический сброс позиции при переполнении
  */
-void print_string_color(const char* str, unsigned char fg_color, unsigned char bg_color) 
+void print_string_color(const char* str, unsigned char fg_color, unsigned char bg_color)
 {
     unsigned char attribute = (bg_color << 4) | (fg_color & 0x0F);
 
     klog_feed(str);
+    /* Зеркалим цветной вывод на COM1, как это делает print_string:
+       иначе числа (print_dec/print_hex) и цветные статусы не попадают
+       в serial-лог и тесты в QEMU остаются слепыми. */
+    serial_write(str);
 
     const char *p = str;
     while (*p) {

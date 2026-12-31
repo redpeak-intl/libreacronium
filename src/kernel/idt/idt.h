@@ -54,6 +54,7 @@ extern struct IDT_entry IDT[IDT_SIZE];
 /**
  * @brief Инициализирует IDT и перенастраивает PIC
  */
+void idt_set_gate(int n, unsigned long handler);
 void idt_init(void);
 
 /**

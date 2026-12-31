@@ -10,6 +10,7 @@
  */
 
 #include "keyboard.h"
+#include "../gfx/gfx.h"
 #include "../video/video.h"
 #include "../idt/idt.h"
 #include "../memory/memory.h"
@@ -57,12 +58,33 @@ static const unsigned char cyr_upper[26] = {
     /*y*/ 0x8D /*Н*/, /*z*/ 0x9F /*Я*/
 };
 
+static char grab_buffer[64];
+static volatile unsigned int grab_head, grab_tail;
+static volatile int grab_on;
+
+void keyboard_grab(int on) {
+    if (!on || !grab_on) grab_tail = grab_head;
+    grab_on = on;
+}
+
+unsigned char keyboard_grab_read(void) {
+    if (grab_head == grab_tail) return 0;
+    unsigned char c = (unsigned char)grab_buffer[grab_tail];
+    grab_tail = (grab_tail + 1) % sizeof(grab_buffer);
+    return c;
+}
+
 /**
  * @brief Добавить символ в кольцевой буфер клавиатуры.
  * @param c ASCII-символ
  * @note Если буфер полон, символ теряется.
  */
 static void keyboard_push(char c) {
+    if (grab_on && !gfx_is_tty()) {      /* клавиатурой владеет дисплей-сервер */
+        unsigned int n = (grab_head + 1) % sizeof(grab_buffer);
+        if (n != grab_tail) { grab_buffer[grab_head] = c; grab_head = n; }
+        return;
+    }
     unsigned int next = (buffer_head + 1) & (sizeof(keyboard_buffer) - 1);
     if (next != buffer_tail) {
         keyboard_buffer[buffer_head] = c;
@@ -143,98 +165,107 @@ void keyboard_init(void) {
 }
 
 /**
- * Обработчик прерывания клавиатуры
- * 
- * Читает скан-код нажатой клавиши, обрабатывает модификаторы
- * (Shift, Caps Lock) и помещает символ в буфер
+ * Разбор одного скан-кода (набор 1). Общий для PS/2 и USB.
  */
-void keyboard_handler_main(void) {
-    unsigned char status = read_port(KEYBOARD_STATUS_PORT);
-    
-    if (status & 0x01) {
-        unsigned char keycode = read_port(KEYBOARD_DATA_PORT);
-
-        /* Расширенные (E0-префиксные) клавиши: стрелки, Right Alt и др. */
-        if (keycode == KEY_EXTENDED) {
-            e0_prefix = 1;
-            write_port(0x20, 0x20);
+void keyboard_process_scancode(unsigned char keycode) {
+    /* Ctrl+Alt+F1 — графика, Ctrl+Alt+F2 — tty. */
+    static int ctrl, alt;
+    if (keycode != KEY_EXTENDED) {
+        int down = !(keycode & KEY_RELEASED), code = keycode & 0x7F;
+        if (code == 0x1D) ctrl = down;                  /* левый и правый */
+        if (code == 0x38 && !e0_prefix) alt = down;     /* только левый */
+        if (ctrl && alt && down && !e0_prefix && (code == 0x3B || code == 0x3C)) {
+            gfx_set_tty(code == 0x3C);
             return;
         }
-        if (e0_prefix) {
-            e0_prefix = 0;
-            if (!(keycode & KEY_RELEASED)) {
-                switch (keycode) {
-                case 0x48: keyboard_push(KEY_UP);   break; /* стрелка вверх */
-                case 0x50: keyboard_push(KEY_DOWN); break; /* стрелка вниз  */
-                case 0x38: ru_layout = !ru_layout;  break; /* Right Alt — смена раскладки */
-                default: break;
-                }
+    }
+
+    /* Расширенные (E0-префиксные) клавиши: стрелки, Right Alt и др. */
+    if (keycode == KEY_EXTENDED) {
+        e0_prefix = 1;
+        return;
+    }
+    if (e0_prefix) {
+        e0_prefix = 0;
+        if (!(keycode & KEY_RELEASED)) {
+            switch (keycode) {
+            case 0x48: keyboard_push(KEY_UP);   break; /* стрелка вверх */
+            case 0x50: keyboard_push(KEY_DOWN); break; /* стрелка вниз  */
+            case 0x4B: if (grab_on) keyboard_push(3); break; /* влево  */
+            case 0x4D: if (grab_on) keyboard_push(4); break; /* вправо */
+            case 0x38: ru_layout = !ru_layout;  break; /* Right Alt — смена раскладки */
+            default: break;
             }
-            write_port(0x20, 0x20);
-            return;
         }
+        return;
+    }
 
-        // Обработка модификаторов
-        if (keycode == KEY_SHIFT_LEFT || keycode == KEY_SHIFT_RIGHT || 
-            keycode == (KEY_SHIFT_LEFT | KEY_RELEASED) || 
-            keycode == (KEY_SHIFT_RIGHT | KEY_RELEASED)) {
-            shift_pressed = !(keycode & KEY_RELEASED);
-        }
-        else if (keycode == KEY_CAPSLOCK && !(keycode & KEY_RELEASED)) {
-            caps_lock = !caps_lock;
-            // Обновляем светодиод
-            keyboard_set_leds(caps_lock ? LED_CAPS_LOCK : 0);
-        }
-        // Обработка пробела
-        else if (keycode == KEY_SPACE && !(keycode & KEY_RELEASED)) {
-            keyboard_push(' ');
-        }
-        // Обработка обычных клавиш
-        else if (!(keycode & KEY_RELEASED) && keycode < 128) {
-            if (keycode == KEY_TAB) {
-                /* Tab — отдельный код: обработка (автодополнение) в read_line. */
-                keyboard_push('\t');
-            } else {
-                char base = keyboard_map[keycode];
-                char c = 0;
-                int upper = shift_pressed ^ caps_lock;
+    // Обработка модификаторов
+    if (keycode == KEY_SHIFT_LEFT || keycode == KEY_SHIFT_RIGHT || 
+        keycode == (KEY_SHIFT_LEFT | KEY_RELEASED) || 
+        keycode == (KEY_SHIFT_RIGHT | KEY_RELEASED)) {
+        shift_pressed = !(keycode & KEY_RELEASED);
+    }
+    else if (keycode == KEY_CAPSLOCK && !(keycode & KEY_RELEASED)) {
+        caps_lock = !caps_lock;
+        // Обновляем светодиод
+        keyboard_set_leds(caps_lock ? LED_CAPS_LOCK : 0);
+    }
+    // Обработка пробела
+    else if (keycode == KEY_SPACE && !(keycode & KEY_RELEASED)) {
+        keyboard_push(' ');
+    }
+    // Обработка обычных клавиш
+    else if (!(keycode & KEY_RELEASED) && keycode < 128) {
+        if (keycode == KEY_TAB) {
+            /* Tab — отдельный код: обработка (автодополнение) в read_line. */
+            keyboard_push('\t');
+        } else {
+            char base = keyboard_map[keycode];
+            char c = 0;
+            int upper = shift_pressed ^ caps_lock;
 
-                if (base >= 'a' && base <= 'z') {
-                    if (ru_layout) {
-                        c = (char)(upper ? cyr_upper[base - 'a']
-                                         : cyr_lower[base - 'a']);
-                    } else {
-                        c = upper ? (char)(base - 32) : base;
-                    }
-                } else if (ru_layout) {
-                    /* Русские символы на клавишах пунктуации (CP866). */
-                    int handled = 1;
-                    switch (base) {
-                    case '[':  c = shift_pressed ? (char)0x95 /* Х */ : (char)0xE5 /* х */; break;
-                    case ']':  c = shift_pressed ? (char)0x9A /* Ъ */ : (char)0xEA /* ъ */; break;
-                    case ';':  c = shift_pressed ? (char)0x86 /* Ж */ : (char)0xA6 /* ж */; break;
-                    case '\'': c = shift_pressed ? (char)0x9D /* Э */ : (char)0xED /* э */; break;
-                    case '`':  c = shift_pressed ? (char)0xF0 /* Ё */ : (char)0xF1 /* ё */; break;
-                    case ',':  c = shift_pressed ? (char)0x81 /* Б */ : (char)0xA1 /* б */; break;
-                    case '.':  c = shift_pressed ? (char)0x9E /* Ю */ : (char)0xEE /* ю */; break;
-                    default:   handled = 0; break;
-                    }
-                    if (!handled) {
-                        /* Для остальных клавиш Caps Lock не действует */
-                        c = shift_pressed ? keyboard_map_shift[keycode] : base;
-                    }
+            if (base >= 'a' && base <= 'z') {
+                if (ru_layout) {
+                    c = (char)(upper ? cyr_upper[base - 'a']
+                                     : cyr_lower[base - 'a']);
                 } else {
+                    c = upper ? (char)(base - 32) : base;
+                }
+            } else if (ru_layout) {
+                /* Русские символы на клавишах пунктуации (CP866). */
+                int handled = 1;
+                switch (base) {
+                case '[':  c = shift_pressed ? (char)0x95 /* Х */ : (char)0xE5 /* х */; break;
+                case ']':  c = shift_pressed ? (char)0x9A /* Ъ */ : (char)0xEA /* ъ */; break;
+                case ';':  c = shift_pressed ? (char)0x86 /* Ж */ : (char)0xA6 /* ж */; break;
+                case '\'': c = shift_pressed ? (char)0x9D /* Э */ : (char)0xED /* э */; break;
+                case '`':  c = shift_pressed ? (char)0xF0 /* Ё */ : (char)0xF1 /* ё */; break;
+                case ',':  c = shift_pressed ? (char)0x81 /* Б */ : (char)0xA1 /* б */; break;
+                case '.':  c = shift_pressed ? (char)0x9E /* Ю */ : (char)0xEE /* ю */; break;
+                default:   handled = 0; break;
+                }
+                if (!handled) {
                     /* Для остальных клавиш Caps Lock не действует */
                     c = shift_pressed ? keyboard_map_shift[keycode] : base;
                 }
+            } else {
+                /* Для остальных клавиш Caps Lock не действует */
+                c = shift_pressed ? keyboard_map_shift[keycode] : base;
+            }
 
-                if (c != 0) {
-                    keyboard_push(c);
-                }
+            if (c != 0) {
+                keyboard_push(c);
             }
         }
     }
-    
+}
+
+/** Обработчик прерывания клавиатуры PS/2 */
+void keyboard_handler_main(void) {
+    if (read_port(KEYBOARD_STATUS_PORT) & 0x01) {
+        keyboard_process_scancode(read_port(KEYBOARD_DATA_PORT));
+    }
     write_port(0x20, 0x20);
 }
 

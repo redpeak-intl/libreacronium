@@ -28,6 +28,7 @@
 #define VFS_EISDIR    -6   /* это каталог              */
 #define VFS_ENOTEMPTY -7   /* каталог не пуст          */
 #define VFS_EINVAL    -8   /* неверные аргументы       */
+#define VFS_EROFS     -10  /* носитель только для чтения */
 
 struct vfs_fs;
 
@@ -101,6 +102,8 @@ int  vfs_stat(const char *path, struct vfs_node *out);
 
 /* Операции уровня пользователя. */
 int  vfs_list(const char *path);
+/* 1 — запись номер index (без "." и ".."), 0 — конец, <0 — ошибка. */
+int  vfs_readdir(const char *path, uint32_t index, struct vfs_node *out);
 int  vfs_read_file(const char *path, void **out_buf, uint32_t *out_len);
 int  vfs_write_file(const char *path, const void *buf, uint32_t len, int create);
 int  vfs_mkdir(const char *path);

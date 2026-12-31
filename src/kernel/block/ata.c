@@ -156,7 +156,8 @@ struct block_device *ata_init(void) {
     /* Выбираем master и ждём, пока диск успокоится. */
     write_port(ATA_DRIVE_HEAD, 0xA0);
     ata_delay400();
-    if (ata_wait_bsy() != 0) {
+    /* 0xFF — на шине никого: не крутить таймаут впустую. */
+    if ((uint8_t)read_port(ATA_STATUS) == 0xFF || ata_wait_bsy() != 0) {
         print_string_color("no device\n", COLOR_YELLOW, COLOR_BLACK);
         return (struct block_device *)0;
     }

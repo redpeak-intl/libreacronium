@@ -7,6 +7,7 @@
  */
 
 #include "memory.h"
+#include "../sched/sched.h"
 #include "../video/video.h"
 
 /* Глобальный экземпляр кучи ядра */
@@ -122,7 +123,7 @@ static void merge_blocks(heap_block_t *block) {
  * @param size Размер для выделения
  * @return Указатель на выделенную память или NULL при ошибке
  */
-void* kmalloc(size_t size) {
+static void* kmalloc_unlocked(size_t size) {
     if (size == 0) {
         return NULL;
     }
@@ -151,7 +152,7 @@ void* kmalloc(size_t size) {
  * @brief Освобождение памяти в куче ядра
  * @param ptr Указатель на память для освобождения
  */
-void kfree(void* ptr) {
+static void kfree_unlocked(void* ptr) {
     if (!ptr) {
         return;
     }
@@ -187,13 +188,13 @@ void kfree(void* ptr) {
  * @param new_size Новый размер
  * @return Указатель на память с новым размером или NULL при ошибке
  */
-void* krealloc(void* ptr, size_t new_size) {
+static void* krealloc_unlocked(void* ptr, size_t new_size) {
     if (!ptr) {
-        return kmalloc(new_size);
+        return kmalloc_unlocked(new_size);
     }
     
     if (new_size == 0) {
-        kfree(ptr);
+        kfree_unlocked(ptr);
         return NULL;
     }
     
@@ -242,13 +243,35 @@ void* krealloc(void* ptr, size_t new_size) {
     }
     
     /* Не можем расширить, выделяем новый блок */
-    void* new_ptr = kmalloc(new_size);
+    void* new_ptr = kmalloc_unlocked(new_size);
     if (new_ptr) {
         memory_copy(new_ptr, ptr, block->size);
-        kfree(ptr);
+        kfree_unlocked(ptr);
     }
     
     return new_ptr;
+}
+
+/* Кучей пользуются несколько задач и системные вызовы: список блоков
+   меняем только с выключенными прерываниями. */
+void* kmalloc(size_t size) {
+    uint32_t f = sched_irq_save();
+    void *p = kmalloc_unlocked(size);
+    sched_irq_restore(f);
+    return p;
+}
+
+void kfree(void* ptr) {
+    uint32_t f = sched_irq_save();
+    kfree_unlocked(ptr);
+    sched_irq_restore(f);
+}
+
+void* krealloc(void* ptr, size_t new_size) {
+    uint32_t f = sched_irq_save();
+    void *p = krealloc_unlocked(ptr, new_size);
+    sched_irq_restore(f);
+    return p;
 }
 
 /**

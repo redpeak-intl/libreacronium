@@ -3,6 +3,7 @@
  * @brief Главный файл ядра - точка входа в систему
  */
 
+ #include "acronium.h"
  #include "video/video.h"
  #include "idt/idt.h"
  #include "drivers/keyboard.h"
@@ -13,11 +14,17 @@
  #include "module/module.h"
  #include "block/block.h"
  #include "block/ata.h"
+ #include "block/ahci.h"
  #include "fs/vfs.h"
  #include "fs/fat32.h"
+#include "fs/exfat.h"
  #include "sched/sched.h"
  #include "net/net.h"
+#include "net/wifi/wpa.h"
  #include "serial.h"
+ #include "gfx/gfx.h"
+ #include "drivers/usb_hid.h"
+ #include "proc/proc.h"
  #include <stdarg.h>
  #include <stdbool.h>
  
@@ -27,6 +34,32 @@
  extern uint32_t _kernel_start;
  extern uint32_t _kernel_end;
  
+ /* Том с меткой ACRONIUM (так его создаёт дистрибутив)? */
+ static int is_acronium_volume(struct block_device *d) {
+     static uint8_t sector[512];
+     if (block_read(d, 0, sector, 1)) return 0;
+     for (int i = 0; i < 8; i++)
+         if (sector[71 + i] != (uint8_t)"ACRONIUM"[i]) return 0;
+     return 1;
+ }
+
+ /* Порядок: настоящий диск ACRONIUM, затем RAM-диск, затем любой FAT32.
+    Так чужой раздел (например, EFI) не перехватывает корень. */
+ static struct vfs_fs *mount_root(struct block_device *ramdev) {
+     struct vfs_fs *fs = 0;
+     for (int i = 0; !fs && i < block_count(); i++)
+         if (block_at(i) != ramdev && is_acronium_volume(block_at(i)))
+             fs = fat32_mount(block_at(i));
+     if (!fs && ramdev) {
+         fs = fat32_mount(ramdev);
+         if (fs) print_string("rootfs: RAM disk, changes will be lost on reboot\n");
+     }
+     for (int i = 0; !fs && i < block_count(); i++)
+         if (block_at(i) != ramdev)
+             fs = fat32_mount(block_at(i));
+     return fs;
+ }
+
  /**
   * @brief Точка входа в ядро операционной системы
   */
@@ -38,45 +71,87 @@
      /* Экран очищается один раз в самом начале. Раньше clear_screen() стоял
         после части инициализаций и стирал их сообщения — теперь весь журнал
         загрузки остаётся на экране. */
+     /* В графическом режиме текст пишется в теневой буфер. */
+     int gfx = gfx_init(magic, mbi_addr);
+
      clear_screen();
 
      /* Кириллица в знакогенераторе VGA (CP866, байты 0x80..0xFF). */
-     vga_load_cyrillic_font();
+     if (!gfx) vga_load_cyrillic_font();
 
      idt_init();         // Настройка таблицы прерываний
      keyboard_init();    // Инициализация драйвера клавиатуры
      pit_init();         // Инициализация системного таймера
      
      /* Инициализация менеджера памяти */
-     pmm_init((uint32_t)&_kernel_end, magic, mbi_addr);
+     /* Модули загрузчика (программы) лежат после ядра — не затирать их. */
+     uint32_t boot_end = proc_scan_modules(magic, mbi_addr,
+                                           (uint32_t)(uintptr_t)&_kernel_end);
+     pmm_init(boot_end, magic, mbi_addr);
      
      /* Инициализация кучи ядра (начинаем после ядра) */
-     uint32_t heap_start = align_up((uint32_t)&_kernel_end + 1024 * 1024, PAGE_SIZE); /* 1MB после ядра */
+     uint32_t heap_start = align_up(boot_end + 1024 * 1024, PAGE_SIZE); /* 1MB после ядра */
      uint32_t heap_size = 4 * 1024 * 1024; /* 4MB для кучи (сеть lwip + стеки задач) */
      heap_init(heap_start, heap_size);
 
      /* Вывод информации о ядре */
      const char *kernel_name = "\nLibreAcronium\n";
+     const char *kernel_ver  = "version " AC_VERSION "\n";
      const char *kernel_msg = "(c) 2026 REDPEAK Software\n";
-     
+
      // Название ядра с цветовым оформлением
      print_string_color(kernel_name, COLOR_GREEN, COLOR_RED);
+     // Версия ядра
+     print_string_color(kernel_ver, COLOR_WHITE, COLOR_BLACK);
      // Информация о копирайте
      print_string(kernel_msg);
+     if (gfx) gfx_flush();   /* показать баннер сразу, не дожидаясь планировщика */
 
      /* Инициализация подсистемы загружаемых модулей */
      module_subsystem_init();
 
-     /* Блочный слой и файловые системы */
+     /* Блочный слой и файловые системы. */
      block_init();
-     struct block_device *hda = ata_init();
+     /* disk.img, переданный GRUB модулем (загрузка через Ventoy), — запасной
+        корень: записи в RAM-диск пропадают после перезагрузки. */
+     uint32_t rd_size = 0;
+     const void *rd_img = proc_module("disk", &rd_size);
+     struct block_device *ramdev = ramdisk_init("ram0", rd_img, rd_size);
+     ahci_init();
+     ata_init();
+     if (gfx) gfx_flush();   /* показать результат диска до долгого USB */
+     /* USB Mass Storage: флешка может быть единственным накопителем. */
+     usb_init();
+     /* Разделы MBR/GPT: флешки и диски обычно размечены таблицей разделов. */
+     {
+         int raw_count = block_count();
+         for (int i = 0; i < raw_count; i++)
+             if (block_at(i) != ramdev)
+                 block_scan_partitions(block_at(i));
+     }
      vfs_init();
-     if (hda) {
-         struct vfs_fs *rootfs = fat32_mount(hda);
-         if (rootfs) {
-             vfs_mount("/", rootfs);
+     struct vfs_fs *rootfs = mount_root(ramdev);
+     if (rootfs) {
+         vfs_mount("/", rootfs);
+         print_string("rootfs: mounted\n");
+     } else {
+         print_string("rootfs: not found\n");
+     }
+     /* Первый найденный exFAT (только чтение) — в /mnt. */
+     for (int i = 0; i < block_count(); i++) {
+         if (block_at(i) == ramdev) continue;
+         print_string("exFAT: checking ");
+         print_string(block_at(i)->name);
+         print_string("\n");
+         if (gfx) gfx_flush();
+         if (exfat_mount(block_at(i))) {
+             print_string("exFAT: ");
+             print_string(block_at(i)->name);
+             print_string(" mounted read-only at /mnt\n");
+             break;
          }
      }
+     if (gfx) gfx_flush();
 
  
      /* Запуск тестов менеджера памяти */
@@ -92,8 +167,16 @@
      /* Сеть: драйвер e1000, стек lwip, DHCP и задача опроса приёмного кольца. */
      net_init();
 
+     /* Самопроверка мини-WPA2-PSK (PMK/PTK/EAPOL/CCMP). */
+     wpa_selftest();
+     if (gfx) gfx_flush();
+
      /* Включаем вытесняющую многозадачность (стартуют tcpip_thread и netrx). */
+     if (gfx) gfx_start();
+     usb_hid_start();
+     if (gfx) proc_init();
      sched_start();
+     if (gfx) proc_run("zserver");
 
  
      /**

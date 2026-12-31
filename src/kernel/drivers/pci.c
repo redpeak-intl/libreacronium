@@ -323,6 +323,6 @@ void pci_dump_devices(void) {
     }
 
     if (!found) {
-        console_println("lspci: устройства не найдены");
+        console_println("lspci: no devices found");
     }
 }

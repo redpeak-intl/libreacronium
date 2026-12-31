@@ -9,6 +9,8 @@
 [bits 32]   ; Указываем, что код должен компилироваться в 32-битном режиме
 
 ; Экспортируем символы для использования в C-коде
+global mouse_irq
+extern mouse_handler_main
 global load_idt          ; Функция загрузки IDT
 global keyboard_handler  ; Обработчик прерываний клавиатуры
 
@@ -36,3 +38,10 @@ keyboard_handler:
     call keyboard_handler_main  ; Вызываем C-обработчик
     popad               ; Восстанавливаем регистры
     iretd               ; Возврат из прерывания (32-битная версия iret)
+
+mouse_irq:
+    pushad
+    cld
+    call mouse_handler_main
+    popad
+    iretd

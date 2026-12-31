@@ -88,7 +88,7 @@ static void netif_setup(void *arg) {
 
 void net_init(void) {
     if (e1000_init() != 0) {
-        print_string_color("net: e1000 не инициализирован, сеть отключена\n",
+        print_string_color("net: e1000 not initialized, network disabled\n",
                            COLOR_RED, COLOR_BLACK);
         return;
     }
@@ -128,7 +128,7 @@ static void print_mac(const uint8_t mac[6]) {
 
 void net_ifconfig(void) {
     if (!net_initialized) {
-        print_string("eth0: сеть не инициализирована\n");
+        print_string("eth0: network not initialized\n");
         return;
     }
 
@@ -291,14 +291,14 @@ static void ping_send(void *arg) {
 
 int net_ping(const char *ip, uint32_t count) {
     if (!net_initialized) {
-        print_string("ping: сеть не инициализирована\n");
+        print_string("ping: network not initialized\n");
         return -1;
     }
     if (count == 0) count = 4;
 
     ip_addr_t target;
     if (!ipaddr_aton(ip, &target)) {
-        print_string("ping: некорректный IP-адрес\n");
+        print_string("ping: invalid IP address\n");
         return -1;
     }
 
@@ -310,7 +310,7 @@ int net_ping(const char *ip, uint32_t count) {
 
     tcpip_callback_wait(ping_setup, &ping);
     if (ping.pcb == NULL) {
-        print_string("ping: не удалось создать ICMP-сокет\n");
+        print_string("ping: failed to create ICMP socket\n");
         sys_sem_free(&ping.sem);
         return -1;
     }
@@ -344,9 +344,9 @@ int net_ping(const char *ip, uint32_t count) {
     tcpip_callback_wait(ping_teardown, &ping);
     sys_sem_free(&ping.sem);
 
-    print_string("ping: получено ");
+    print_string("ping: received ");
     print_dec(replies);
-    print_string(" из ");
+    print_string(" of ");
     print_dec((int)count);
     print_string("\n");
     return replies;
@@ -357,7 +357,7 @@ int net_ping(const char *ip, uint32_t count) {
 int net_ping(const char *ip, uint32_t count) {
     (void)ip;
     (void)count;
-    print_string("ping: ICMP отключён в конфигурации lwip\n");
+    print_string("ping: ICMP disabled in lwip config\n");
     return -1;
 }
 

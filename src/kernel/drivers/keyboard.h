@@ -69,4 +69,10 @@ char* read_line(unsigned int max_length);
  */
 int keyboard_get_layout(void);
 
+void keyboard_process_scancode(unsigned char keycode);
+
+/* Перенаправить ввод дисплей-серверу и читать его. */
+void keyboard_grab(int on);
+unsigned char keyboard_grab_read(void);
+
 #endif /* KERNEL_KEYBOARD_H */

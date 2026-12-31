@@ -52,6 +52,26 @@ struct block_device *block_get(const char *name);
 struct block_device *block_first(void);
 
 /**
+ * @brief Число зарегистрированных устройств и доступ по индексу
+ *        (для выбора корневого диска и обхода всех накопителей).
+ */
+int block_count(void);
+struct block_device *block_at(int index);
+
+/**
+ * @brief Найти MBR/GPT-разделы с FAT32 на устройстве и зарегистрировать
+ *        их как отдельные блочные устройства (raw->name + "p1", ...).
+ */
+void block_scan_partitions(struct block_device *raw);
+
+/**
+ * @brief Зарегистрировать RAM-диск поверх готового образа (например,
+ *        Multiboot-модуля disk.img — корневой ФС при загрузке с USB).
+ * @return устройство или NULL при ошибке.
+ */
+struct block_device *ramdisk_init(const char *name, const void *data, uint32_t size);
+
+/**
  * @brief Прочитать/записать сектора через устройство.
  * @return 0 при успехе, -1 при выходе за границы устройства.
  */

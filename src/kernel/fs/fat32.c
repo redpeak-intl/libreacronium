@@ -447,6 +447,8 @@ static int dir_reserve(struct fat32_fs *fs, uint32_t dir_id, uint32_t n,
     while (placed < n) {
         if (read_cluster(fs, cl, fs->cbuf) != 0) return VFS_EIO;
         uint32_t i = 0;
+        /* Записи одного имени обязаны идти подряд, в том числе через кластеры. */
+        if (placed && !slot_free(fs->cbuf)) placed = 0;
         while (i < epc && placed < n) {
             if (!slot_free(fs->cbuf + i * 32)) { i++; continue; }
             uint32_t j = i, run = 0;
@@ -470,6 +472,7 @@ static int dir_reserve(struct fat32_fs *fs, uint32_t dir_id, uint32_t n,
                 }
                 break;
             }
+            placed = 0;
             i = i + run;   /* упёрлись в занятую запись — ищем дальше */
         }
         if (placed >= n) break;
@@ -490,7 +493,6 @@ static int dir_reserve(struct fat32_fs *fs, uint32_t dir_id, uint32_t n,
 
 static int dir_commit(struct fat32_fs *fs, uint32_t *oc, uint32_t *oi,
                       const uint8_t *ents, int n) {
-    uint32_t epc = fs->cluster_size / 32;
     int start = 0;
     while (start < n) {
         uint32_t cl = oc[start];
@@ -498,14 +500,11 @@ static int dir_commit(struct fat32_fs *fs, uint32_t *oc, uint32_t *oi,
         while (end < n && oc[end] == cl) end++;
 
         if (read_cluster(fs, cl, fs->cbuf) != 0) return VFS_EIO;
-        uint32_t last_idx = 0;
         for (int k = start; k < end; k++) {
             memory_copy(fs->cbuf + oi[k] * 32, ents + k * 32, 32);
-            last_idx = oi[k];
         }
-        if (end == n && last_idx + 1 < epc) {
-            fs->cbuf[(last_idx + 1) * 32] = 0x00;
-        }
+        /* Маркер конца не дописываем: за ним кластер и так обнулён, а внутри
+         * каталога (на месте удалённого файла) он отрезал бы все записи дальше. */
         if (write_cluster(fs, cl, fs->cbuf) != 0) return VFS_EIO;
         start = end;
     }
@@ -518,12 +517,11 @@ static int fat_find(struct vfs_fs *vfs, uint32_t dir_id, const char *name,
     struct fat32_fs *fs = (struct fat32_fs *)vfs->priv;
     uint32_t epc = fs->cluster_size / 32;
     uint32_t cl = dir_id;
+    uint16_t lfn[MAX_LFN_PARTS][13];  /* имя может пересекать кластеры */
+    int have_lfn = 0, maxseq = 0;
 
     for (;;) {
         if (read_cluster(fs, cl, fs->cbuf) != 0) return VFS_EIO;
-        uint16_t lfn[MAX_LFN_PARTS][13];
-        int have_lfn = 0, maxseq = 0;
-
         for (uint32_t e = 0; e < epc; e++) {
             uint8_t *p = fs->cbuf + e * 32;
             if (p[0] == 0x00) return VFS_ENOENT;
@@ -575,12 +573,11 @@ static int fat_readdir(struct vfs_fs *vfs, uint32_t dir_id, uint32_t index,
     uint32_t epc = fs->cluster_size / 32;
     uint32_t cl = dir_id;
     uint32_t real = 0;
+    uint16_t lfn[MAX_LFN_PARTS][13];  /* имя может пересекать кластеры */
+    int have_lfn = 0, maxseq = 0;
 
     for (;;) {
         if (read_cluster(fs, cl, fs->cbuf) != 0) return VFS_EIO;
-        uint16_t lfn[MAX_LFN_PARTS][13];
-        int have_lfn = 0, maxseq = 0;
-
         for (uint32_t e = 0; e < epc; e++) {
             uint8_t *p = fs->cbuf + e * 32;
             if (p[0] == 0x00) return VFS_ENOENT;
