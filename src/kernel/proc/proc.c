@@ -608,7 +608,16 @@ static int spawn(const char *name, const char *arg) {
     return ok && p->task ? 0 : -1;
 }
 
-int proc_run(const char *name) { return spawn(name, ""); }
+/* "имя аргументы": имя до первого пробела, остальное уходит программе. */
+int proc_run(const char *line) {
+    char name[16];
+    int n = 0;
+    while (line[n] && line[n] != ' ' && n < 15) { name[n] = line[n]; n++; }
+    if (line[n] && line[n] != ' ') return -1;
+    name[n] = 0;
+    while (line[n] == ' ') n++;
+    return spawn(name, line + n);
+}
 #else
 void proc_init(void) {}
 int  proc_run(const char *name) { (void)name; return -1; }

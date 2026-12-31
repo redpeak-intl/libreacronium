@@ -58,7 +58,7 @@
 #define O_APPEND  02000
 #define O_NONBLOCK 04000
 
-enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB };
+enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB, F_DIR };
 
 struct shm { int refs; uint32_t size; void *page[SHM_PAGES]; };
 
@@ -304,12 +304,13 @@ static int64_t do_open(struct lproc *l, const char *path, int flags) {
     struct vfs_node n;
     int exists = vfs_stat(path, &n) == VFS_OK;
     if (!exists && !(flags & O_CREAT)) return -ENOENT;
-    if (exists && n.is_dir) return -EINVAL;
-    struct file *f = file_new(F_DISK);
+    if (exists && n.is_dir && (flags & O_ACCMODE)) return -21;    /* EISDIR */
+    struct file *f = file_new(exists && n.is_dir ? F_DIR : F_DISK);
     if (!f) return -EMFILE;
     f->flags = flags;
     int i = 0;
     for (; i < 107 && path[i]; i++) f->path[i] = path[i];
+    if (f->type == F_DIR) return fd_give(l, f);
     if (exists && !(flags & O_TRUNC)) {
         void *d = 0;
         uint32_t len = 0;
@@ -387,7 +388,30 @@ static int64_t do_write(struct file *f, const uint8_t *src, uint32_t n) {
     return -EINVAL;
 }
 
+/* getdents64: f->pos — номер записи в каталоге. */
+static int64_t do_getdents(struct file *f, uint8_t *dst, uint32_t n) {
+    uint32_t done = 0;
+    struct vfs_node node;
+    int r;
+    while ((r = vfs_readdir(f->path, f->pos, &node)) == 1) {
+        int len = 0;
+        while (len < VFS_NAME_MAX - 1 && node.name[len]) len++;
+        uint32_t rec = (19 + len + 1 + 7) & ~7u;    /* ino, off, reclen, type, name */
+        if (done + rec > n) return done ? (int64_t)done : -EINVAL;
+        uint8_t *d = dst + done;
+        zero(d, rec);
+        *(uint64_t *)d = f->pos + 1;                /* 0 значит «пустая запись» */
+        *(uint64_t *)(d + 8) = ++f->pos;
+        *(uint16_t *)(d + 16) = rec;
+        d[18] = node.is_dir ? 4 : 8;                /* DT_DIR, DT_REG */
+        copy(d + 19, node.name, len);
+        done += rec;
+    }
+    return r < 0 ? -EIO : (int64_t)done;
+}
+
 static int64_t do_read(struct file *f, uint8_t *dst, uint32_t n) {
+    if (f->type == F_DIR) return -21;
     if (f->type == F_CONSOLE) return 0;              /* ввода пока нет */
     if (f->type == F_PIPE || f->type == F_SOCK) {
         while (!ring_used(f) && n) {
@@ -567,7 +591,7 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
     case 5:
         if (!f) return -EBADF;
         if (!ok(b, 144)) return -EFAULT;
-        fill_stat(b, f->type == F_DISK || f->type == F_SHM ? 0100644 : f->type == F_PIPE ? 010600
+        fill_stat(b, f->type == F_DIR ? 040755 : f->type == F_DISK || f->type == F_SHM ? 0100644 : f->type == F_PIPE ? 010600
                      : f->type == F_SOCK ? 0140600 : 020600,
                   f->type == F_SHM ? f->shm->size : f->size);
         return 0;
@@ -580,6 +604,11 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
         }
         return do_poll(l, a, b, ms);
     }
+    case 217:
+        if (!f) return -EBADF;
+        if (f->type != F_DIR) return -20;                        /* ENOTDIR */
+        if (!ok(b, c)) return -EFAULT;
+        return do_getdents(f, U(b), c);
     case 8: {
         if (!f) return -EBADF;
         if (f->type != F_DISK && f->type != F_SHM) return -ESPIPE;
