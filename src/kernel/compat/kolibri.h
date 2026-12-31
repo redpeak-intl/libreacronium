@@ -13,6 +13,7 @@ void    *proc_page(int slot);
 int      proc_to_server(int slot, struct ac_msg *m);   /* -1 — сервера нет или очередь полна */
 int      proc_recv(int slot, struct ac_msg *m);
 void     proc_exit(void);
+void     proc_page_free(void *page);
 
 /* Загрузить образ в пустую pml4; 0 — успех. */
 int  kolibri_load(int slot, uint64_t *pml4, const uint8_t *data, uint32_t size,

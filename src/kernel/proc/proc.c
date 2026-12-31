@@ -46,6 +46,7 @@ const void *proc_module(const char *name, uint32_t *size) {
 #include "acronium.h"
 #include "protocol.h"
 #include "../compat/kolibri.h"
+#include "../compat/linux.h"
 #include "../drivers/acpi.h"
 #include "../idt/idt.h"
 #include "../sched/sched.h"
@@ -79,7 +80,9 @@ static struct proc {
     int pid;
     uint64_t img_size, entry;
     int kos;                   /* программа KolibriOS */
+    int lx;                    /* программа на musl (ABI Linux) */
     uint32_t kstack;
+    uint64_t lsp;              /* стек программы Linux */
     struct ac_msg queue[QUEUE];
     unsigned head, tail;
 } procs[PROCS];
@@ -102,10 +105,13 @@ static void write_cr3(uint64_t v) { __asm__ volatile("mov %0,%%cr3" : : "r"(v) :
 void proc_switch(uint64_t cr3, uint64_t rsp0) {
     if (!kernel_cr3) return;
     tss.rsp[0] = rsp0;
+    linux_switch(cr3, rsp0);
     uint64_t want = cr3 ? cr3 : kernel_cr3;
     if (read_cr3() != want) write_cr3(want);
     /* Сегмент данных 32-битных программ: в 64-битном коде он ничего не значит. */
-    if (kos_base) __asm__ volatile("mov %w0, %%ds; mov %w0, %%es" : : "r"(0x43));
+    for (int i = 0; cr3 && i < PROCS; i++)          /* только для 32-битных программ */
+        if (procs[i].kos && procs[i].task && procs[i].task->cr3 == cr3)
+            __asm__ volatile("mov %w0, %%ds; mov %w0, %%es" : : "r"(0x43));
 }
 
 /* ---- Память ---- */
@@ -213,6 +219,7 @@ void proc_init(void) {
         { sizeof(gdt) - 1, (uint64_t)gdt };
     __asm__ volatile("lgdt %0; ltr %w1" : : "m"(gdtr), "r"(0x28));
 
+    linux_init();
     idt_set_gate(0x80, (unsigned long)syscall_entry);
     IDT[0x80].type_attr = 0xEE;       /* DPL=3 */
 }
@@ -242,6 +249,7 @@ static int push(struct proc *to, const struct ac_msg *m) {
 
 static void finish(struct proc *p) {
     if (p->kos) kolibri_exit(p - procs);
+    if (p->lx) linux_exit(p - procs);
     if (p == server) {
         server = 0;
         keyboard_grab(0);
@@ -268,6 +276,10 @@ struct regs { uint64_t r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx,
 /* ---- Интерфейс для слоя KolibriOS ---- */
 uint8_t *proc_map(int slot, uint64_t *pml4, uint64_t va) { return map_page(slot, pml4, va); }
 void *proc_page(int slot) { return page_alloc(slot); }
+void proc_page_free(void *page) {
+    uint64_t i = ((uint8_t *)page - pool[0]) / PAGE;
+    if ((uint8_t *)page >= pool[0] && i < POOL_PAGES) owner[i] = 0;
+}
 void proc_exit(void) { struct proc *p = current(); if (p) finish(p); }
 int proc_to_server(int slot, struct ac_msg *m) {
     if (!server) return -1;
@@ -508,6 +520,11 @@ void syscall_handler(struct regs *r) {
 static void proc_start(void *arg) {
     struct proc *p = arg;
     if (p->kos) user_enter32(p->entry, p->kstack);
+    if (p->lx) {
+        __asm__ volatile("cli");
+        linux_switch(read_cr3(), (uint64_t)sched_current()->stack_base + sched_current()->stack_size);
+        user_enter(p->entry, p->lsp);
+    }
     user_enter(p->entry, STACK_BASE + STACK_PAGES * PAGE - 8);
 }
 
@@ -552,8 +569,17 @@ static int spawn(const char *name, const char *arg) {
 
     uint64_t *pml4 = page_alloc(i);
     p->kos = m->size > 8 && m->data[0] == 'M' && m->data[1] == 'E' && m->data[2] == 'N';
+    p->lx = !p->kos && linux_is_image(m->data, m->size);
     int ok;
-    if (p->kos) {
+    if (p->lx) {
+        uint64_t entry = 0, sp = 0;
+        ok = pml4 != 0;
+        if (ok) pml4[0] = ((const uint64_t *)kernel_cr3)[0];
+        ok = ok && !linux_load(i, pml4, m->data, m->size, name, arg, &entry, &sp);
+        p->entry = entry;
+        p->lsp = sp;
+        p->img_size = 0;
+    } else if (p->kos) {
         char path[32] = "/bin/";
         for (int k = 0; k < 15 && name[k]; k++) path[5 + k] = name[k];
         uint32_t entry = 0, stack = 0;

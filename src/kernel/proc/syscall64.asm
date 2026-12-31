@@ -131,3 +131,54 @@ user_enter32:
     xor edi, edi
     xor ebp, ebp
     iretq
+
+; Инструкция syscall (программы на musl): строим обычный кадр iretq.
+global linux_entry
+extern linux_handler
+extern linux_kstack
+extern linux_user_rsp
+linux_entry:
+    mov [rel linux_user_rsp], rsp
+    mov rsp, [rel linux_kstack]
+    push 0x1B
+    push qword [rel linux_user_rsp]
+    push r11
+    push 0x23
+    push rcx
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    cld
+    mov rdi, rsp
+    mov rbx, rsp
+    and rsp, -16
+    call linux_handler
+    mov rsp, rbx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    iretq
