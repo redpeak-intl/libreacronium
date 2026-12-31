@@ -10,6 +10,7 @@
 #ifdef __x86_64__
 #include "acronium.h"
 #include "linux.h"
+#include "../gfx/gfx.h"
 #include "kolibri.h"                 /* proc_map, proc_page, proc_exit */
 #include "../memory/memory.h"
 #include "../fs/vfs.h"
@@ -57,7 +58,7 @@
 #define O_APPEND  02000
 #define O_NONBLOCK 04000
 
-enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM };
+enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB };
 
 struct shm { int refs; uint32_t size; void *page[SHM_PAGES]; };
 
@@ -293,6 +294,13 @@ static int fd_give(struct lproc *l, struct file *f) {
 }
 
 static int64_t do_open(struct lproc *l, const char *path, int flags) {
+    const char *fbdev = "/dev/fb0";
+    int k = 0;
+    while (fbdev[k] && path[k] == fbdev[k]) k++;
+    if (!fbdev[k] && !path[k]) {
+        struct file *fb = file_new(F_FB);
+        return fb ? fd_give(l, fb) : -EMFILE;
+    }
     struct vfs_node n;
     int exists = vfs_stat(path, &n) == VFS_OK;
     if (!exists && !(flags & O_CREAT)) return -ENOENT;
@@ -337,6 +345,12 @@ static int64_t do_write(struct file *f, const uint8_t *src, uint32_t n) {
             print_string(line);
         }
         return n;
+    }
+    if (f->type == F_FB) {
+        int w = gfx_fb_write(f->pos, src, n);
+        if (w < 0) return -16;                       /* EBUSY: экран у zserver */
+        f->pos += w;
+        return w;
     }
     if (f->type == F_PIPE || f->type == F_SOCK) {
         uint32_t done = 0;
@@ -593,6 +607,15 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
     case 13: case 14: case 28: case 54: case 131: return 0;   /* сигналы и madvise */
     case 16:
         if (!f) return -EBADF;
+        if (f->type == F_FB && b == 0x4600) {        /* FBIOGET_VSCREENINFO */
+            if (!ok(c, 160)) return -EFAULT;
+            struct ac_fb s;
+            gfx_size(&s);
+            uint32_t *v = U(c);
+            for (int i = 0; i < 40; i++) v[i] = 0;
+            v[0] = v[2] = s.width; v[1] = v[3] = s.height; v[6] = 32;
+            return 0;
+        }
         if (f->type != F_CONSOLE || b != 0x5413 || !ok(c, 8)) return -ENOTTY;
         ((uint16_t *)U(c))[0] = 25; ((uint16_t *)U(c))[1] = 80;
         ((uint32_t *)U(c))[1] = 0;

@@ -24,6 +24,8 @@ void gfx_present(const uint32_t *pix);
 int  gfx_input(struct ac_input *out);
 void gfx_console(char *out);
 uint32_t gfx_fb_address(void);
+/* /dev/fb0: запись по байтовому смещению в кадре width*height*4; -1 — экран занят. */
+int  gfx_fb_write(uint32_t off, const uint8_t *src, uint32_t n);
 /* Смена режима на ходу: только адаптеры Bochs VBE (QEMU, VirtualBox, Bochs). */
 int  gfx_can_set_mode(void);
 int  gfx_set_mode(int w, int h);          /* 0 — успех */

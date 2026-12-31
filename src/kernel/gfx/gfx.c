@@ -158,6 +158,14 @@ void gfx_release(void) { claimed = 0; tty = 0; dirty = 1; }
 
 uint32_t gfx_fb_address(void) { return (uint32_t)(uintptr_t)fb; }
 
+int gfx_fb_write(uint32_t off, const uint8_t *src, uint32_t n) {
+    if (!fb || (claimed && !tty)) return -1;
+    uint32_t size = width * height * 4, done = 0;
+    for (; done < n && off < size; done++, off++)
+        fb[off / (width * 4) * pitch + off % (width * 4)] = src[done];
+    return done;
+}
+
 void gfx_size(struct ac_fb *out) { out->width = width; out->height = height; }
 
 const char *gfx_driver(void) { return fb_driver; }
