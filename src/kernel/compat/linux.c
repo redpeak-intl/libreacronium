@@ -60,7 +60,9 @@
 #define O_APPEND  02000
 #define O_NONBLOCK 04000
 
-enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB, F_DIR, F_DEV };
+enum { F_FREE, F_CONSOLE, F_DISK, F_PIPE, F_SOCK, F_SHM, F_FB, F_DIR, F_DEV, F_EPOLL, F_EVENT, F_TIMER, F_SIGNAL };
+#define WATCHES 16
+struct watch { struct file *f; int fd; uint32_t events; uint64_t data; };
 
 struct shm { int refs; uint32_t size; void *page[SHM_PAGES]; };
 
@@ -75,6 +77,8 @@ struct file {
     int listening, pending, npassed, was_connected;
     struct shm *shm;
     int dev, minor;
+    uint64_t count, next, interval;  /* eventfd; timerfd (в тиках) */
+    struct watch watch[WATCHES];     /* epoll */
 };
 
 struct map { uint64_t va; uint32_t pages; struct shm *shm; };
@@ -281,6 +285,9 @@ static void file_unref(struct file *f) {
     if (f->ring) kfree(f->ring);
     shm_unref(f->shm);
     f->type = F_FREE;
+    for (int i = 0; i < FILES; i++)      /* убрать из всех epoll */
+        for (int k = 0; files[i].type == F_EPOLL && k < WATCHES; k++)
+            if (files[i].watch[k].f == f) files[i].watch[k].f = 0;
 }
 
 static int fd_new(struct lproc *l, struct file *f, int from) {
@@ -352,6 +359,13 @@ static uint32_t ring_put(struct file *to, const uint8_t *src, uint32_t n) {
 }
 
 static int64_t do_write(struct file *f, const uint8_t *src, uint32_t n) {
+    if (f->type == F_EVENT) {
+        if (n < 8) return -EINVAL;
+        uint64_t add = *(const uint64_t *)src;
+        if (add > ~0ULL - 1 - f->count) return -EAGAIN;  /* без ожидания читателя */
+        f->count += add;
+        return 8;
+    }
     if (f->type == F_CONSOLE) {
         for (uint32_t i = 0; i < n; ) {
             char line[128];
@@ -465,7 +479,28 @@ static int64_t tty_read(struct file *f, uint8_t *dst, uint32_t n) {
     return done;
 }
 
+/* Сколько раз сработал таймер с прошлого чтения. */
+static uint64_t expired(struct file *f) {
+    uint64_t now = sched_ticks();
+    if (!f->next || now < f->next) return 0;
+    return f->interval ? (now - f->next) / f->interval + 1 : 1;
+}
+
 static int64_t do_read(struct file *f, uint8_t *dst, uint32_t n) {
+    if (f->type == F_SIGNAL) return -EAGAIN;         /* сигналов в ядре нет */
+    if (f->type == F_EVENT || f->type == F_TIMER) {
+        if (n < 8) return -EINVAL;
+        uint64_t v;
+        while (!(v = f->type == F_EVENT ? f->count : expired(f))) {
+            if (f->flags & O_NONBLOCK) return -EAGAIN;
+            sched_sleep_ms(5);
+        }
+        if (f->type == F_TIMER) f->next = f->interval ? f->next + v * f->interval : 0;
+        else if (f->flags & 1) { v = 1; f->count--; }    /* EFD_SEMAPHORE */
+        else f->count = 0;
+        *(uint64_t *)dst = v;
+        return 8;
+    }
     if (f->type == F_DIR) return -21;
     if (f->type == F_CONSOLE) return tty_read(f, dst, n);
     if (f->type == F_DEV) {
@@ -586,7 +621,10 @@ static int ready(struct file *f, int want) {
         if (ring_used(f) || (!f->peer && f->was_connected)) r |= 1;
         if (f->peer && ring_used(f->peer) < RING - 1) r |= 4;
         if (!f->peer && f->was_connected) r |= 0x10;
-    } else r = 1 | 4;
+    } else if (f->type == F_EVENT) r = (f->count ? 1 : 0) | 4;
+    else if (f->type == F_TIMER) r = expired(f) ? 1 : 0;
+    else if (f->type == F_SIGNAL || f->type == F_EPOLL) r = 0;
+    else r = 1 | 4;
     return r & (want | 0x18);
 }
 
@@ -608,6 +646,85 @@ static int64_t do_poll(struct lproc *l, uint64_t ufds, uint64_t n, int64_t ms) {
         if (hits || (ms >= 0 && (int64_t)(sched_ticks() - start) * 10 >= ms)) return hits;
         sched_sleep_ms(5);
     }
+}
+
+/* ---- epoll, eventfd, timerfd ---- */
+
+struct epoll_ev { uint32_t events; uint64_t data; } __attribute__((packed));
+
+static int64_t do_epoll_ctl(struct lproc *l, struct file *ep, int op, uint64_t fd,
+                            uint64_t uev) {
+    struct file *f = fd < FDS ? l->fd[fd] : 0;
+    if (!f) return -EBADF;
+    if (ep->type != F_EPOLL || f == ep) return -EINVAL;
+    struct watch *w = 0, *empty = 0;
+    for (int i = 0; i < WATCHES; i++) {
+        if (ep->watch[i].f == f && ep->watch[i].fd == (int)fd) w = &ep->watch[i];
+        else if (!ep->watch[i].f && !empty) empty = &ep->watch[i];
+    }
+    if (op == 2) { if (!w) return -ENOENT; w->f = 0; return 0; }       /* DEL */
+    if (op != 1 && op != 3) return -EINVAL;
+    if (!ok(uev, sizeof(struct epoll_ev))) return -EFAULT;
+    if (op == 1 && w) return -EEXIST;
+    if (op == 3 && !w) return -ENOENT;
+    if (!w && !(w = empty)) return -ENOMEM;
+    struct epoll_ev e = *(struct epoll_ev *)U(uev);
+    *w = (struct watch){ f, fd, e.events, e.data };
+    return 0;
+}
+
+/* Только срабатывание по уровню и EPOLLONESHOT; EPOLLET не поддержан. */
+static int64_t do_epoll_wait(struct file *ep, uint64_t uev, int max, int ms) {
+    if (ep->type != F_EPOLL || max <= 0) return -EINVAL;
+    if (max > WATCHES) max = WATCHES;
+    if (!ok(uev, max * sizeof(struct epoll_ev))) return -EFAULT;
+    struct epoll_ev *out = U(uev);
+    uint32_t start = sched_ticks();
+    for (;;) {
+        int hits = 0;
+        for (int i = 0; i < WATCHES && hits < max; i++) {
+            struct watch *w = &ep->watch[i];
+            if (!w->f || !(w->events & 0x3FFFFFFF)) continue;
+            int r = ready(w->f, w->events & 0x1F);
+            if (!r) continue;
+            out[hits].events = r;
+            out[hits++].data = w->data;
+            if (w->events & (1u << 30)) w->events &= 1u << 30;
+        }
+        if (hits || (ms >= 0 && (int64_t)(sched_ticks() - start) * 10 >= ms)) return hits;
+        sched_sleep_ms(5);
+    }
+}
+
+static int64_t new_event_file(struct lproc *l, int type, int flags, uint64_t count) {
+    struct file *f = file_new(type);
+    if (!f) return -EMFILE;
+    f->flags = flags;
+    f->count = count;
+    return fd_give(l, f);
+}
+
+/* itimerspec: {interval сек, нс; value сек, нс} */
+static uint64_t to_ticks(const uint64_t *ts) {
+    uint64_t sec = ts[0] > (1ULL << 32) ? 1ULL << 32 : ts[0];
+    return sec * 100 + (ts[1] + 9999999) / 10000000;
+}
+
+static int64_t do_settime(struct file *f, int flags, uint64_t unew, uint64_t uold) {
+    if (f->type != F_TIMER) return -EINVAL;
+    if (!ok(unew, 32) || (uold && !ok(uold, 32))) return -EFAULT;
+    uint64_t v[4];
+    copy(v, U(unew), 32);
+    if (uold) {
+        uint64_t now = sched_ticks(), left = f->next > now ? f->next - now : 0;
+        uint64_t o[4] = { f->interval / 100, f->interval % 100 * 10000000,
+                          left / 100, left % 100 * 10000000 };
+        copy(U(uold), o, 32);
+    }
+    f->interval = to_ticks(v);
+    uint64_t value = to_ticks(v + 2);
+    f->next = !value ? 0 : (flags & 1) ? value : sched_ticks() + value;
+    return 0;
 }
 
 /* ---- Диспетчер ---- */
@@ -730,6 +847,23 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
         return 0;
     }
     case 24: sched_sleep_ms(1); return 0;
+    case 213: case 291: return new_event_file(l, F_EPOLL, 0, 0);
+    case 233: if (!f) return -EBADF; return do_epoll_ctl(l, f, b, c, d);
+    case 232: case 281: if (!f) return -EBADF; return do_epoll_wait(f, b, (int)c, (int)d);
+    case 284: return new_event_file(l, F_EVENT, 0, (uint32_t)a);
+    case 290: return new_event_file(l, F_EVENT, b & (O_NONBLOCK | 1), (uint32_t)a);
+    case 283: return new_event_file(l, F_TIMER, b & O_NONBLOCK, 0);
+    case 286: if (!f) return -EBADF; return do_settime(f, b, c, d);
+    case 282: case 289:                              /* заглушка: не срабатывает */
+        if ((int)a != -1) return f && f->type == F_SIGNAL ? (int64_t)a : -EINVAL;
+        return new_event_file(l, F_SIGNAL, n == 289 ? d & O_NONBLOCK : 0, 0);
+    case 55:                                         /* SO_PEERCRED */
+        if (!f || f->type != F_SOCK) return -ENOTSOCK;
+        if (b != 1 || c != 17 || !ok(d, 12) || !ok(e, 4)) return -EINVAL;
+        ((int *)U(d))[0] = 1; ((int *)U(d))[1] = 0; ((int *)U(d))[2] = 0;
+        *(uint32_t *)U(e) = 12;
+        return 0;
+    case 73: return f ? 0 : -EBADF;                  /* flock: один пользователь */
     case 32: if (!f) return -EBADF; return fd_new(l, f, 0);
     case 33: case 292:
         if (!f || b >= FDS) return -EBADF;
@@ -803,10 +937,16 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
         if (b && c && ok(c, 4)) *(uint32_t *)U(c) = 0;
         return fd_give(l, s);
     }
-    case 44: if (!f) return -EBADF; return ok(b, c) ? do_write(f, U(b), c) : -EFAULT;
-    case 45: if (!f) return -EBADF; return ok(b, c) ? do_read(f, U(b), c) : -EFAULT;
-    case 46: if (!f) return -EBADF; return do_sendmsg(l, f, b);
-    case 47: if (!f) return -EBADF; return do_recvmsg(l, f, b);
+    case 44: case 45: case 46: case 47: {
+        if (!f) return -EBADF;
+        uint64_t mf = n >= 46 ? c : d;               /* флаги вызова */
+        int old = f->flags;
+        if (mf & 0x40) f->flags |= O_NONBLOCK;       /* MSG_DONTWAIT */
+        int64_t res = n == 46 ? do_sendmsg(l, f, b) : n == 47 ? do_recvmsg(l, f, b)
+                    : !ok(b, c) ? -EFAULT : n == 44 ? do_write(f, U(b), c) : do_read(f, U(b), c);
+        f->flags = old;
+        return res;
+    }
     case 48: if (!f) return -EBADF; if (f->peer) { f->peer->peer = 0; f->peer = 0; } return 0;
     case 53: {
         if (a != 1 || (b & 15) != 1 || !ok(d, 8)) return -EINVAL;
@@ -831,7 +971,7 @@ static int64_t dispatch(struct lproc *l, int slot, struct lx_regs *r) {
     }
     case 72:
         if (!f) return -EBADF;
-        if (b == 0) return fd_new(l, f, c < FDS ? c : 0);
+        if (b == 0 || b == 1030) return fd_new(l, f, c < FDS ? c : 0);
         if (b == 1 || b == 2) return 0;              /* CLOEXEC: execve нет */
         if (b == 3) return f->flags;
         if (b == 4) { f->flags = (f->flags & O_ACCMODE) | (c & (O_NONBLOCK | O_APPEND)); return 0; }

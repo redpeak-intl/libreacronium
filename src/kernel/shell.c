@@ -505,8 +505,16 @@ void shell_execute(const char *cmd) {
     } else if (str_eq(cmd, "netstat")) {
         net_stat();
     } else if (parse_cmd(cmd, "run", &arg)) {
-        if (proc_run(arg) != 0) console_println("run: no such program (GFX, x86_64)");
-        else proc_wait_last();
+        /* "run prog &" — не ждать программу */
+        char cmdline[160];
+        int n = 0, bg = 0;
+        while (arg[n] && n < (int)sizeof(cmdline) - 1) { cmdline[n] = arg[n]; n++; }
+        while (n && cmdline[n - 1] == ' ') n--;
+        if (n && cmdline[n - 1] == '&') { bg = 1; n--; }
+        while (n && cmdline[n - 1] == ' ') n--;
+        cmdline[n] = 0;
+        if (proc_run(cmdline) != 0) console_println("run: no such program (GFX, x86_64)");
+        else if (!bg) proc_wait_last();
     } else if (parse_cmd(cmd, "losetup", &arg)) {
         /* losetup N PATH: /dev/loopN читает файл PATH */
         if (arg[0] < '0' || arg[0] > '7' || arg[1] != ' ' ||
