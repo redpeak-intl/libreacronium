@@ -31,7 +31,8 @@ enum {
     SYS_HTTP_GET,         /* (const struct ac_url *, буфер, размер) -> длина */
     SYS_DISPLAY_CAN_SET,  /* ()                      -> 1, если режим меняется на ходу */
     SYS_DISPLAY_SET,      /* (ширина, высота)        — только дисплей-сервер */
-    SYS_SURFACE_READ      /* (pid, uint32_t *) кадр программы KolibriOS — только сервер */
+    SYS_SURFACE_READ,     /* (pid, uint32_t *) кадр программы KolibriOS — только сервер */
+    SYS_REBOOT           /* () — сброс через 8042; только дисплей-сервер */
 };
 
 #define AC_CONSOLE_SIZE (80 * 25 * 2)

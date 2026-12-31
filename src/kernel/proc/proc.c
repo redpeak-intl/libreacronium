@@ -452,6 +452,13 @@ void syscall_handler(struct regs *r) {
             }
         }
         break;
+    case SYS_REBOOT:
+        if (p == server) {
+            uint8_t st;
+            do __asm__ volatile("inb $0x64, %0" : "=a"(st)); while (st & 2);
+            __asm__ volatile("outb %0, $0x64" : : "a"((uint8_t)0xFE));
+        }
+        break;
     case SYS_POWEROFF:
         acpi_poweroff();
         break;
