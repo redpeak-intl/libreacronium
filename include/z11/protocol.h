@@ -16,7 +16,8 @@ enum {
     ZP_SCROLL,       /* сервер: колесо, arg[0] > 0 — вниз */
     ZP_DISPLAY,      /* клиент: arg = {ZPD_*, значение, значение2} */
     ZP_DISPLAY_STATE,/* сервер: arg = {ширина, высота, масштаб, цвет, смена режима} */
-    ZP_PRESENT       /* ядро за программу KolibriOS: забрать кадр SYS_SURFACE_READ */
+    ZP_PRESENT,      /* ядро за программу KolibriOS: забрать кадр SYS_SURFACE_READ */
+    ZP_ICON          /* клиент: arg = {x, y}, text = имя значка 24x24 */
 };
 enum { ZPD_QUERY, ZPD_MODE, ZPD_SCALE, ZPD_COLOR, ZPD_ANIM };
 #define ZP_MAX_W 640
